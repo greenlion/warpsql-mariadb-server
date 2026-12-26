@@ -1,0 +1,82 @@
+--source include/have_innodb.inc
+--source include/have_binlog_format_row.inc
+call mtr.add_suppression("MVIEW_REFRESH");
+SET NAMES utf8mb4;
+--echo #
+--echo # An ON condition that reads the columns of an outer joined table: a row
+--echo # that comes or goes changes rows of the join that it is not part of
+--echo #
+CREATE TABLE a (id INT PRIMARY KEY, x INT) ENGINE=InnoDB;
+CREATE TABLE c (id INT PRIMARY KEY, a INT, k INT) ENGINE=InnoDB;
+CREATE TABLE d (id INT PRIMARY KEY, k INT) ENGINE=InnoDB;
+INSERT INTO a VALUES (1, 1), (2, 2);
+INSERT INTO d VALUES (1, 0), (2, 5);
+--let $q1= SELECT a.id AS aid, c.id AS cid, d.id AS did FROM a LEFT JOIN c ON c.a = a.id JOIN d ON d.k = COALESCE(c.k, 0)
+--let $q2= SELECT a.id AS aid, c.id AS cid, d.id AS did FROM a LEFT JOIN (d LEFT JOIN c ON c.k = d.k) ON a.x = COALESCE(c.a, 1)
+--let $q3= SELECT a.id AS aid, c.id AS cid, d.id AS did FROM a LEFT JOIN c ON c.a = a.id LEFT JOIN d ON d.k = c.k
+--let $q4= SELECT a.id AS aid, c.id AS cid, d.id AS did FROM a LEFT JOIN c ON c.a = a.id LEFT JOIN d ON d.k = COALESCE(c.k, 0)
+--let $q5= SELECT d.id AS did, COUNT(*) AS n, COUNT(c.id) AS cn FROM a LEFT JOIN c ON c.a = a.id JOIN d ON d.k = COALESCE(c.k, 0) GROUP BY d.id
+--let $q6= WITH x AS (SELECT a, k, COUNT(*) AS n FROM c GROUP BY a, k) SELECT a.id AS aid, x.n AS cid, d.id AS did FROM a LEFT JOIN x ON x.a = a.id JOIN d ON d.k = COALESCE(x.k, 0)
+eval CREATE MATERIALIZED VIEW o5 ENGINE=InnoDB AS $q5;
+eval CREATE MATERIALIZED VIEW o6 ENGINE=InnoDB AS $q6;
+eval CREATE MATERIALIZED VIEW o1 ENGINE=InnoDB AS $q1;
+eval CREATE MATERIALIZED VIEW o2 ENGINE=InnoDB AS $q2;
+eval CREATE MATERIALIZED VIEW o3 ENGINE=InnoDB AS $q3;
+eval CREATE MATERIALIZED VIEW o4 ENGINE=InnoDB AS $q4;
+--let $step= 1
+while ($step < 6)
+{
+  if ($step == 1)
+  {
+    INSERT INTO c VALUES (1, 1, 7);
+  }
+  if ($step == 2)
+  {
+    UPDATE c SET k = 5;
+  }
+  if ($step == 3)
+  {
+    INSERT INTO c VALUES (2, 2, 0), (3, 2, 5);
+  }
+  if ($step == 4)
+  {
+    UPDATE c SET a = 3 - a;
+  }
+  if ($step == 5)
+  {
+    DELETE FROM c;
+  }
+  --let $mview= o1
+  --let $mview_select= $q1
+  --source ../include/check.inc
+  --let $mview= o2
+  --let $mview_select= $q2
+  --source ../include/check.inc
+  --let $mview= o3
+  --let $mview_select= $q3
+  --source ../include/check.inc
+  --let $mview= o4
+  --let $mview_select= $q4
+  --source ../include/check.inc
+  --let $mview= o5
+  --let $mview_select= $q5
+  --source ../include/check.inc
+  --let $mview= o6
+  --let $mview_select= $q6
+  --source ../include/check.inc
+  --inc $step
+}
+DROP MATERIALIZED VIEW o1, o2, o4, o5, o6;
+--echo # a view whose conditions reject NULL is not refreshed completely
+--let $before= query_get_value(SHOW STATUS LIKE 'Mview_refresh_full_refreshes', Value, 1)
+INSERT INTO c VALUES (1, 1, 5), (2, 2, 7);
+UPDATE c SET k = 12 - k;
+--let $mview= o3
+--let $mview_select= $q3
+--source ../include/check.inc
+--let $after= query_get_value(SHOW STATUS LIKE 'Mview_refresh_full_refreshes', Value, 1)
+--disable_query_log
+eval SELECT $after - $before AS refreshes;
+--enable_query_log
+DROP MATERIALIZED VIEW o3;
+DROP TABLE a, c, d;

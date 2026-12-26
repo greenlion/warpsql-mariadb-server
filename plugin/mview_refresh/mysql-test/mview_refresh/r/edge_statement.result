@@ -1,0 +1,75 @@
+call mtr.add_suppression("MVIEW_REFRESH");
+SET NAMES utf8mb4;
+call mtr.add_suppression("Unsafe statement written to the binary log");
+#
+# Statements in the statement format that change a table that they do not
+# name: through a view, a trigger, a function, a procedure
+#
+CREATE TABLE b (id INT PRIMARY KEY, x INT) ENGINE=InnoDB;
+CREATE TABLE o (id INT PRIMARY KEY) ENGINE=InnoDB;
+INSERT INTO b VALUES (1, 1);
+CREATE VIEW bv AS SELECT * FROM b;
+CREATE TRIGGER tr AFTER INSERT ON o FOR EACH ROW UPDATE b SET x = NEW.id;
+SET @old= @@global.log_bin_trust_function_creators;
+SET GLOBAL log_bin_trust_function_creators= 1;
+CREATE FUNCTION fn(n INT) RETURNS INT BEGIN UPDATE b SET x = n; RETURN n; END|
+CREATE MATERIALIZED VIEW v ENGINE=InnoDB AS SELECT id, x FROM b;
+v: 1 rows, 0 missing, 0 extra
+SET binlog_format = STATEMENT;
+UPDATE bv SET x = 5;
+v: 1 rows, 0 missing, 0 extra
+SELECT * FROM v;
+id	x
+1	5
+INSERT INTO o VALUES (6);
+v: 1 rows, 0 missing, 0 extra
+SELECT * FROM v;
+id	x
+1	6
+SELECT fn(7);
+fn(7)
+7
+v: 1 rows, 0 missing, 0 extra
+SELECT * FROM v;
+id	x
+1	7
+SET binlog_format = ROW;
+# a transaction that is rolled back after it changed a MyISAM table
+CREATE TABLE my (id INT PRIMARY KEY, x INT) ENGINE=MyISAM;
+CREATE MATERIALIZED VIEW vm ENGINE=InnoDB AS SELECT id, x FROM my;
+CREATE MATERIALIZED VIEW vm2 ENGINE=InnoDB AS SELECT x, COUNT(*) AS id FROM my GROUP BY x;
+SET binlog_format = STATEMENT;
+BEGIN;
+UPDATE b SET x = 70;
+INSERT INTO my SELECT id, x FROM b;
+ROLLBACK;
+vm: 1 rows, 0 missing, 0 extra
+BEGIN;
+UPDATE b SET x = 80;
+SAVEPOINT s1;
+INSERT INTO b VALUES (8, 8);
+INSERT INTO my SELECT id + 100, x FROM b;
+ROLLBACK TO SAVEPOINT s1;
+COMMIT;
+vm: 3 rows, 0 missing, 0 extra
+SET binlog_format = ROW;
+BEGIN;
+UPDATE b SET x = 90;
+INSERT INTO my SELECT id + 200, x FROM b;
+ROLLBACK;
+BEGIN;
+UPDATE b SET x = 91;
+SAVEPOINT s1;
+INSERT INTO b VALUES (9, 9);
+INSERT INTO my SELECT id + 300, x FROM b;
+ROLLBACK TO SAVEPOINT s1;
+COMMIT;
+vm: 6 rows, 0 missing, 0 extra
+vm2: 6 rows, 0 missing, 0 extra
+v: 1 rows, 0 missing, 0 extra
+DROP MATERIALIZED VIEW v, vm, vm2;
+DROP TABLE my;
+DROP VIEW bv;
+DROP FUNCTION fn;
+DROP TABLE b, o;
+SET GLOBAL log_bin_trust_function_creators= @old;

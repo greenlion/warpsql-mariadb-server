@@ -40,6 +40,7 @@
 #include "discover.h"
 #include "mdl.h"                 // MDL_wait_for_graph_visitor
 #include "sql_mview.h"
+#include <optional>
 #include "sql_view.h"
 #include "rpl_filter.h"
 #include "sql_cte.h"
@@ -1233,8 +1234,12 @@ bool parse_vcol_defs(THD *thd, MEM_ROOT *mem_root, TABLE *table,
   Query_arena backup_arena;
   Virtual_column_info *vcol= 0;
   StringBuffer<MAX_FIELD_WIDTH> expr_str;
+  std::optional<Mview_variables> mview_variables;
   bool res= 1;
   DBUG_ENTER("parse_vcol_defs");
+
+  if (table->s->mview_kind != MVIEW_NOT_A_MVIEW)
+    mview_variables.emplace(thd);
 
   if (check_constraint_ptr)
     memcpy(table->check_constraints + table->s->field_check_constraints,

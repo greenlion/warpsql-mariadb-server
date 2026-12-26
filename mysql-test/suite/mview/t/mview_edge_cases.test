@@ -1,0 +1,52 @@
+--source include/have_innodb.inc
+--source include/have_sequence.inc
+--echo #
+--echo # A TIMESTAMP literal in the query of a view
+--echo #
+CREATE TABLE t (a INT, tm DATETIME, ts TIMESTAMP NULL) ENGINE=InnoDB;
+INSERT INTO t VALUES (1, '2024-01-01 00:00:00', '2024-01-01 00:00:00'), (1, '2025-01-01 00:00:00', '2025-01-01 00:00:00');
+CREATE MATERIALIZED VIEW v ENGINE=InnoDB REFRESH MANUAL AS SELECT a, COUNT(*) AS n FROM t WHERE tm < TIMESTAMP'2024-02-29 12:30:00' GROUP BY a;
+CREATE MATERIALIZED VIEW w ENGINE=InnoDB REFRESH MANUAL AS SELECT a, COUNT(*) AS n FROM t WHERE ts < TIMESTAMP'2024-02-29 12:30:00' GROUP BY a;
+SELECT * FROM v;
+SELECT * FROM w;
+REFRESH MATERIALIZED VIEW v;
+SELECT * FROM v;
+DROP MATERIALIZED VIEW v, w;
+DROP TABLE t;
+
+--echo #
+--echo # DROP MATERIALIZED VIEW, and ALTER TABLE of the base table, while CREATE
+--echo # MATERIALIZED VIEW fills the view: no deadlock and no lock wait timeout
+--echo #
+CREATE TABLE t (id INT PRIMARY KEY, a INT, b INT) ENGINE=InnoDB;
+INSERT INTO t SELECT seq, seq % 7, seq FROM seq_1_to_4000;
+--source include/count_sessions.inc
+connect (con1, localhost, root,,);
+SET SESSION lock_wait_timeout = 15;
+connection default;
+SET SESSION lock_wait_timeout = 15;
+--disable_query_log
+--disable_warnings
+--let $i= 30
+while ($i)
+{
+  --let $statement= `SELECT IF($i % 2, 'DROP MATERIALIZED VIEW IF EXISTS v', 'ALTER TABLE t COMMENT = "$i"')`
+  --let $delay= `SELECT 0.004 * ($i % 15)`
+  connection con1;
+  --send CREATE MATERIALIZED VIEW v ENGINE=InnoDB REFRESH MANUAL AS SELECT id, a, b FROM t WHERE b > 0
+  connection default;
+  --sleep $delay
+  eval $statement;
+  connection con1;
+  --reap
+  connection default;
+  DROP MATERIALIZED VIEW IF EXISTS v;
+  --dec $i
+}
+--enable_warnings
+--enable_query_log
+SHOW TABLES;
+disconnect con1;
+SET SESSION lock_wait_timeout = DEFAULT;
+DROP TABLE t;
+--source include/wait_until_count_sessions.inc

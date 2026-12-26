@@ -368,14 +368,49 @@ static bool is_ident_char(uchar c)
          c >= 0x80;
 }
 
-/** Find an identifier in a statement as a whole word, without case */
+/**
+  A statement, or a name in utf8mb4, in lower case and in utf8mb4: names are
+  compared so. The bytes that are not characters stay.
+*/
+static std::string comparable_text(const char *text, size_t length,
+                                   CHARSET_INFO *cs= &my_charset_utf8mb4_bin)
+{
+  CHARSET_INFO *to= &my_charset_utf8mb4_general_ci;
+  std::string converted(text, length);
+  if (cs != &my_charset_bin && strncmp(cs->cs_name.str, "utf8", 4))
+  {
+    String buffer;
+    uint errors;
+    if (!buffer.copy(text, (uint32) length, cs, to, &errors))
+      converted.assign(buffer.ptr(), buffer.length());
+  }
+  std::string out;
+  std::vector<char> lower;
+  const char *pos= converted.data(), *end= pos + converted.size();
+  while (pos < end)
+  {
+    const char *begin= pos;
+    int size;
+    while (pos < end && (size= to->charlen(pos, end)) > 0)
+      pos+= size;
+    lower.resize((pos - begin) * to->casedn_multiply() + 1);
+    out.append(lower.data(), to->casedn(begin, pos - begin, lower.data(),
+                                        lower.size()));
+    if (pos < end)
+      out.push_back(*pos++);
+  }
+  return out;
+}
+
+/** Find an identifier in a statement as a whole word; both are
+    comparable_text() */
 static bool find_word(const char *query, size_t length,
                       const std::string &word, size_t *at)
 {
   const size_t n= word.size();
   for (; n && *at + n <= length; (*at)++)
   {
-    if (!strncasecmp(query + *at, word.data(), n) &&
+    if (!memcmp(query + *at, word.data(), n) &&
         (!*at || !is_ident_char(query[*at - 1])) &&
         (*at + n == length || !is_ident_char(query[*at + n])))
       return true;
@@ -388,15 +423,13 @@ static bool find_word(const char *query, size_t length,
   schema when the table is in the current schema of the statement.
 
   A string or a comment that has the name matches as well: a refresh too
-  many does no harm.
+  many does no harm. The arguments are comparable_text().
 */
 static bool mentions_table(const char *query, size_t length,
                            const Mview_table_name &table,
                            const std::string &default_db)
 {
-  const bool in_default_db= default_db.empty() ||
-                            !strcasecmp(default_db.c_str(),
-                                        table.first.c_str());
+  const bool in_default_db= default_db.empty() || default_db == table.first;
   /* A name with a backtick is written differently in the statement */
   if (table.first.find('`') != std::string::npos ||
       table.second.find('`') != std::string::npos)
@@ -435,7 +468,7 @@ static bool mentions_table(const char *query, size_t length,
     }
     if (begin == end ||
         (end - begin == table.first.size() &&
-         !strncasecmp(query + begin, table.first.data(), end - begin)))
+         !memcmp(query + begin, table.first.data(), end - begin)))
       return true;
   }
   return false;
@@ -677,6 +710,9 @@ struct View
   std::string key_table;                ///< join views
   std::vector<std::string> key_cols;    ///< its columns, quoted
   std::string gd, gs, nv, rg;           ///< aggregate views
+  /// The FLOAT and DOUBLE columns of gd, of rg, and of the written columns of
+  /// the view, see copy_rows()
+  std::vector<bool> gd_floating, rg_floating, floating;
 
   /*
     Join views: the transactions of the batch that it has. Applying them
@@ -688,7 +724,7 @@ struct View
   std::string state_table;
   bool pos_valid= false;
   Position pos;                         ///< The view is exact as of here
-  bool force_pin= false;                ///< A MIN or MAX lost its value
+  bool force_pin= false;                ///< Groups are computed again
   bool snapshot_class= false;           ///< It and its base tables: InnoDB
   bool no_snapshot= false;
 
@@ -818,7 +854,9 @@ private:
             Result_rows *rows= NULL);
   bool exec_number(const std::string &sql, Sql_error *error,
                    ulonglong *number);
-  bool copy_rows(const std::string &select, size_t columns,
+  bool floating_columns(const std::string &table, const String_vector &names,
+                        std::vector<bool> *floating, Sql_error *error);
+  bool copy_rows(const std::string &select, const std::vector<bool> &floating,
                  const std::string &insert, Sql_error *error);
   bool end_transaction(bool commit, Sql_error *error= NULL);
   void log_limited(Log_level level, const std::string &key,
@@ -887,6 +925,8 @@ private:
 
   /* Join views */
   void make_key_sets(const View &view, std::vector<Key_sets> *keys) const;
+  std::string null_extension_problem(const View &view,
+                                     const std::vector<Key_sets> &keys) const;
   bool join_needs_pin(const View &view) const;
   Result apply_join_view(View *view, bool allow_defer, bool *waits);
   bool apply_join_once(View *view, const std::vector<Key_sets> &keys,
@@ -1082,6 +1122,7 @@ bool Daemon::create_session(void *stack_base)
   thd->update_charset();
   thd->variables.select_limit= HA_POS_ERROR;
   thd->variables.time_zone= my_tz_OFFSET0;
+  thd->variables.div_precincrement= MVIEW_DIV_PRECISION_INCREMENT;
   thd->variables.tx_isolation= ISO_READ_COMMITTED;
   thd->tx_isolation= ISO_READ_COMMITTED;
   thd->variables.lock_wait_timeout= sv_lock_wait_timeout;
@@ -1164,6 +1205,8 @@ bool Daemon::exec(const std::string &sql, Sql_error *error, Result_rows *rows)
   thd->set_query_id(next_query_id());
   thd->set_time();
   thd->query_cache_is_applicable= 0;
+  thd->variables.group_concat_max_len=
+    global_system_variables.group_concat_max_len;
   if (rows)
     rows->clear();
 
@@ -1249,24 +1292,60 @@ bool Daemon::end_transaction(bool commit, Sql_error *error)
 
 
 /**
+  Which columns of a table are FLOAT or DOUBLE columns.
+  @param names  the columns; empty: all, in their order
+*/
+bool Daemon::floating_columns(const std::string &table,
+                              const String_vector &names,
+                              std::vector<bool> *floating, Sql_error *error)
+{
+  Result_rows rows;
+  if (exec("SHOW COLUMNS FROM " + table, error, &rows))
+    return true;
+  const auto is_floating= [](const Result_row &row)
+  {
+    return !row[1].second.compare(0, 5, "float") ||
+           !row[1].second.compare(0, 6, "double");
+  };
+  floating->clear();
+  if (names.empty())
+    for (const Result_row &row : rows)
+      floating->push_back(is_floating(row));
+  for (const std::string &name : names)
+  {
+    bool found= false;
+    for (const Result_row &row : rows)
+      found|= row[0].second == name && is_floating(row);
+    floating->push_back(found);
+  }
+  return false;
+}
+
+
+/**
   Execute a SELECT and insert its rows with INSERT ... VALUES.
 
   A plain SELECT reads the snapshot of the transaction, the SELECT of an
   INSERT ... SELECT reads the newest rows. Every value travels as the
-  hexadecimal form of its bytes, so nothing is converted or escaped.
+  hexadecimal form of its bytes, so nothing is converted or escaped. The text
+  of a FLOAT has fewer digits than the value: it is the one of a DOUBLE.
 
-  @param columns  the number of columns of the query
-  @param insert   "INSERT INTO t (c, ...) VALUES "
+  @param floating  for every column of the query: is it stored in a FLOAT or
+                   DOUBLE column
+  @param insert    "INSERT INTO t (c, ...) VALUES "
 */
-bool Daemon::copy_rows(const std::string &select, size_t columns,
+bool Daemon::copy_rows(const std::string &select,
+                       const std::vector<bool> &floating,
                        const std::string &insert, Sql_error *error)
 {
   std::string names, values;
-  for (size_t i= 0; i < columns; i++)
+  for (size_t i= 0; i < floating.size(); i++)
   {
     const std::string name= "`mvc" + std::to_string(i) + "`";
     names+= (i ? ", " : "") + name;
-    values+= (i ? ", HEX(CAST(" : "HEX(CAST(") + name + " AS BINARY))";
+    values+= (i ? ", HEX(CAST(" : "HEX(CAST(") +
+             (floating[i] ? "CAST(" + name + " AS DOUBLE)" : name) +
+             " AS BINARY))";
   }
   Result_rows rows;
   if (exec("WITH `mvx` (" + names + ") AS (" + select + ") SELECT " + values +
@@ -2463,15 +2542,25 @@ void Daemon::process_query(const Query_log_event *ev)
     }
   }
 
-  const std::string db= ev->db ? std::string(ev->db, ev->db_len) :
+  const std::string db= ev->db ? comparable_text(ev->db, ev->db_len) :
                                  std::string();
+  /* The statement is in the character set of its session */
+  CHARSET_INFO *cs= ev->charset_inited ?
+                    get_charset(uint2korr(ev->charset), MYF(0)) : NULL;
+  const std::string text= comparable_text(query, length, cs ? cs :
+                                          &my_charset_utf8mb4_bin);
   Changes &target= in_trx ? trx : batch.changes;
   bool found= false;
   for (const auto &entry : tracked)
   {
     size_t at= 0;
-    if (!mentions_table(query, length, entry.first, db) &&
-        !(drop_schema && find_word(query, length, entry.first.first, &at)))
+    const Mview_table_name table(comparable_text(entry.first.first.data(),
+                                                 entry.first.first.size()),
+                                 comparable_text(entry.first.second.data(),
+                                                 entry.first.second.size()));
+    if (!mentions_table(text.data(), text.size(), table, db) &&
+        !(drop_schema && find_word(text.data(), text.size(), table.first,
+                                   &at)))
       continue;
     found= true;
     /* In a transaction: the end of it, see Changes::merge() */
@@ -3391,6 +3480,25 @@ bool Daemon::apply_join_once(View *view, const std::vector<Key_sets> &keys,
 }
 
 
+/** See Mview_table::null_extension_read; empty if there is no problem */
+std::string
+Daemon::null_extension_problem(const View &view,
+                               const std::vector<Key_sets> &keys) const
+{
+  for (size_t t= 0; t < keys.size(); t++)
+  {
+    const Mview_table &table= view.def.tables[t];
+    if (!table.null_extension_read)
+      continue;
+    const View *hidden= hidden_view(table);
+    if (!keys[t].empty() || (hidden && hidden->changed_count))
+      return "an ON condition reads the columns of " + table.alias +
+             ", which has changed, in rows without a match in it";
+  }
+  return "";
+}
+
+
 Result Daemon::apply_join_view(View *view, bool allow_defer, bool *waits)
 {
   uint attempt= 0;
@@ -3403,6 +3511,9 @@ Result Daemon::apply_join_view(View *view, bool allow_defer, bool *waits)
       return refresh_view(view, sets.problem);
     empty&= sets.empty();
   }
+  const std::string problem= null_extension_problem(*view, keys);
+  if (!problem.empty())
+    return refresh_view(view, problem);
   if (!empty && join_needs_pin(*view) && !is_pinned(*view))
   {
     *waits= true;
@@ -3616,6 +3727,17 @@ static bool is_min_max(const Mview_agg_state &state)
          state.kind == Mview_agg_state::MAX;
 }
 
+/**
+  Has the state a second column in the changes of a group, whether the group
+  has to be computed again: a MIN or MAX that may be gone, or a sum of FLOAT or
+  DOUBLE values that loses values.
+*/
+static bool has_lost_column(const Mview_agg_state &state)
+{
+  return is_min_max(state) ||
+         (state.kind == Mview_agg_state::SUM && state.approximate);
+}
+
 
 /**
   One term of the change of the groups: the weighted number of rows and the
@@ -3660,10 +3782,11 @@ static std::string delta_term(const Mview_def &def, const std::string &from,
       break;
     }
     sql+= " AS " + delta_column(i);
-    if (is_min_max(state))
+    if (has_lost_column(state))
     {
       (*columns)++;
-      sql+= ", COALESCE(SUM(" + (single ? weight + " < 0 AND " : "") + arg +
+      sql+= ", COALESCE(SUM(" +
+            (single || !is_min_max(state) ? weight + " < 0 AND " : "") + arg +
             " IS NOT NULL), 0) AS " + lost_column(i);
     }
   }
@@ -3719,6 +3842,8 @@ bool Daemon::ensure_agg_tables(View *view, Sql_error *error)
             delta_term(def, def.from_sql, "CAST(1 AS SIGNED)", true,
                        &columns) + " LIMIT 0", error) ||
        widen_doubles(view->gd, error) ||
+       floating_columns(view->gd, String_vector(), &view->gd_floating,
+                        error) ||
        exec(create + view->gs + as + "* FROM " + view->gd + " LIMIT 0",
             error) ||
        exec(create + view->nv + as + view_columns(def) + " FROM " +
@@ -3727,7 +3852,15 @@ bool Daemon::ensure_agg_tables(View *view, Sql_error *error)
   if (!view->rg.empty() &&
       (exec(create + view->rg + as + group_select(def) + " " + def.from_sql +
             " LIMIT 0", error) ||
-       widen_doubles(view->rg, error)))
+       widen_doubles(view->rg, error) ||
+       floating_columns(view->rg, String_vector(), &view->rg_floating,
+                        error)))
+    return true;
+  String_vector columns_written= def.view_group_columns;
+  columns_written.push_back(def.count_column);
+  for (const Mview_agg_state &state : def.states)
+    columns_written.push_back(state.column);
+  if (floating_columns(view->name, columns_written, &view->floating, error))
     return true;
   view->tmp_ready= true;
   return false;
@@ -3757,8 +3890,7 @@ bool Daemon::recompute_groups(const View &view, Sql_error *error)
   }
   if (!where.empty())
     sql+= " WHERE " + where;
-  return copy_rows(sql + group_by(def),
-                   def.group_exprs.size() + 1 + def.states.size(),
+  return copy_rows(sql + group_by(def), view.floating,
                    "INSERT INTO " + view.name + " (" + view_columns(def) +
                    ") VALUES ", error);
 }
@@ -3770,7 +3902,8 @@ bool Daemon::recompute_groups(const View &view, Sql_error *error)
     gd := for every non-empty subset U of the changed instances the join with
           the delta tables of U, weighted with (-1)^(|U|+1) * the signs
     gs := gd summed by group
-    the groups whose MIN or MAX may have lost its value go to rg
+    the groups whose MIN or MAX may have lost its value, or whose sum of
+    floating point numbers has lost values, go to rg
     nv := the other groups of gs with their new count and states
     delete the groups of gs from the view and insert nv, without the groups
     that have no rows any more
@@ -3803,8 +3936,8 @@ bool Daemon::apply_delta(View *view, const std::vector<size_t> &changed,
     const std::string term= delta_term(def, from_clause(def, sources), weight,
                                        bits == 1, &columns);
     if (bits < def.tables.size() ?
-        copy_rows(term, columns, "INSERT INTO " + view->gd + " VALUES ",
-                  error) :
+        copy_rows(term, view->gd_floating,
+                  "INSERT INTO " + view->gd + " VALUES ", error) :
         exec("INSERT INTO " + view->gd + " " + term, error))
       return true;
   }
@@ -3814,10 +3947,11 @@ bool Daemon::apply_delta(View *view, const std::vector<size_t> &changed,
   std::string lost;
   for (size_t i= 0; i < def.states.size(); i++)
   {
-    if (is_min_max(def.states[i]))
+    if (has_lost_column(def.states[i]))
     {
       sum+= (def.states[i].kind == Mview_agg_state::MIN ? ", MIN(" :
-                                                          ", MAX(") +
+             def.states[i].kind == Mview_agg_state::MAX ? ", MAX(" :
+                                                          ", SUM(") +
             delta_column(i) + "), SUM(" + lost_column(i) + ")";
       lost+= (lost.empty() ? "`mvd`." : " OR `mvd`.") + lost_column(i) + " > 0";
     }
@@ -3985,7 +4119,7 @@ bool Daemon::apply_recompute(View *view, const std::vector<size_t> &changed,
     }
   }
   for (const std::string &statement : statements)
-    if (copy_rows(statement, def.group_exprs.size(),
+    if (copy_rows(statement, view->rg_floating,
                   "INSERT INTO " + view->rg + " VALUES ", error))
       return true;
   if (!view->transactional)
@@ -4257,6 +4391,12 @@ bool Daemon::apply_tree_once(View *root, Sql_error *error, Outcome *outcome,
       }
       const View *hidden= hidden_view(view->def.tables[t]);
       empty&= keys[t].empty() && !(hidden && hidden->changed_count);
+    }
+    *why= null_extension_problem(*view, keys);
+    if (!why->empty())
+    {
+      *outcome= Outcome::NEED_REFRESH;
+      return false;
     }
     if (!empty && apply_join_once(view, keys, error, why))
       return true;

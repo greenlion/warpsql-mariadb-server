@@ -1,0 +1,85 @@
+--source include/have_innodb.inc
+--source include/have_binlog_format_row.inc
+call mtr.add_suppression("MVIEW_REFRESH");
+SET NAMES utf8mb4;
+call mtr.add_suppression("Unsafe statement written to the binary log");
+--echo #
+--echo # Statements in the statement format that change a table that they do not
+--echo # name: through a view, a trigger, a function, a procedure
+--echo #
+CREATE TABLE b (id INT PRIMARY KEY, x INT) ENGINE=InnoDB;
+CREATE TABLE o (id INT PRIMARY KEY) ENGINE=InnoDB;
+INSERT INTO b VALUES (1, 1);
+CREATE VIEW bv AS SELECT * FROM b;
+CREATE TRIGGER tr AFTER INSERT ON o FOR EACH ROW UPDATE b SET x = NEW.id;
+SET @old= @@global.log_bin_trust_function_creators;
+SET GLOBAL log_bin_trust_function_creators= 1;
+--delimiter |
+CREATE FUNCTION fn(n INT) RETURNS INT BEGIN UPDATE b SET x = n; RETURN n; END|
+--delimiter ;
+CREATE MATERIALIZED VIEW v ENGINE=InnoDB AS SELECT id, x FROM b;
+--let $mview= v
+--let $mview_select= SELECT id, x FROM b
+--source ../include/check.inc
+--disable_warnings
+SET binlog_format = STATEMENT;
+UPDATE bv SET x = 5;
+--source ../include/check.inc
+SELECT * FROM v;
+INSERT INTO o VALUES (6);
+--source ../include/check.inc
+SELECT * FROM v;
+SELECT fn(7);
+--source ../include/check.inc
+SELECT * FROM v;
+SET binlog_format = ROW;
+--enable_warnings
+
+--echo # a transaction that is rolled back after it changed a MyISAM table
+CREATE TABLE my (id INT PRIMARY KEY, x INT) ENGINE=MyISAM;
+CREATE MATERIALIZED VIEW vm ENGINE=InnoDB AS SELECT id, x FROM my;
+CREATE MATERIALIZED VIEW vm2 ENGINE=InnoDB AS SELECT x, COUNT(*) AS id FROM my GROUP BY x;
+--source ../include/wait.inc
+--disable_warnings
+SET binlog_format = STATEMENT;
+BEGIN;
+UPDATE b SET x = 70;
+INSERT INTO my SELECT id, x FROM b;
+ROLLBACK;
+--let $mview= vm
+--let $mview_select= SELECT id, x FROM my
+--source ../include/check.inc
+BEGIN;
+UPDATE b SET x = 80;
+SAVEPOINT s1;
+INSERT INTO b VALUES (8, 8);
+INSERT INTO my SELECT id + 100, x FROM b;
+ROLLBACK TO SAVEPOINT s1;
+COMMIT;
+--source ../include/check.inc
+SET binlog_format = ROW;
+BEGIN;
+UPDATE b SET x = 90;
+INSERT INTO my SELECT id + 200, x FROM b;
+ROLLBACK;
+BEGIN;
+UPDATE b SET x = 91;
+SAVEPOINT s1;
+INSERT INTO b VALUES (9, 9);
+INSERT INTO my SELECT id + 300, x FROM b;
+ROLLBACK TO SAVEPOINT s1;
+COMMIT;
+--enable_warnings
+--source ../include/check.inc
+--let $mview= vm2
+--let $mview_select= SELECT x, COUNT(*) AS id FROM my GROUP BY x
+--source ../include/check.inc
+--let $mview= v
+--let $mview_select= SELECT id, x FROM b
+--source ../include/check.inc
+DROP MATERIALIZED VIEW v, vm, vm2;
+DROP TABLE my;
+DROP VIEW bv;
+DROP FUNCTION fn;
+DROP TABLE b, o;
+SET GLOBAL log_bin_trust_function_creators= @old;

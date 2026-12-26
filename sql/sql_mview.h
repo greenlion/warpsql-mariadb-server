@@ -39,6 +39,36 @@ enum Mview_table_kind
   MVIEW_STATE_TABLE= 2   ///< The binlog position table of an aggregate view
 };
 
+/**
+  The variables that change the value of an expression have the same values in
+  every session that computes rows of views: in the statements of views, in
+  the MVIEW_REFRESH daemon, and in any session that opens the table of a view:
+  its generated columns are resolved then, for all that use it. (Functions
+  that depend on other variables are not allowed.)
+*/
+class Mview_variables
+{
+  THD *m_thd;
+  const decltype(system_variables::div_precincrement) m_div_precincrement;
+  const decltype(system_variables::group_concat_max_len) m_concat_max_len;
+public:
+  explicit Mview_variables(THD *thd)
+   :m_thd(thd), m_div_precincrement(thd->variables.div_precincrement),
+    m_concat_max_len(thd->variables.group_concat_max_len)
+  {
+    thd->variables.div_precincrement= MVIEW_DIV_PRECISION_INCREMENT;
+    thd->variables.group_concat_max_len=
+      global_system_variables.group_concat_max_len;
+  }
+  ~Mview_variables()
+  {
+    m_thd->variables.div_precincrement= m_div_precincrement;
+    m_thd->variables.group_concat_max_len= m_concat_max_len;
+  }
+  Mview_variables(const Mview_variables&)= delete;
+  Mview_variables &operator=(const Mview_variables&)= delete;
+};
+
 /*
   The value of EXTRA2_MVIEW in the .frm file: a header of fixed size, that
   REFRESH and ALTER rewrite in place, and the serialized Mview_def.

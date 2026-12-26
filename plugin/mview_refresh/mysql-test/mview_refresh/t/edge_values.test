@@ -1,0 +1,147 @@
+--source include/have_innodb.inc
+--source include/have_binlog_format_row.inc
+call mtr.add_suppression("MVIEW_REFRESH");
+SET NAMES utf8mb4;
+--echo #
+--echo # Values that do not survive a detour: FLOAT as text, sums of DOUBLE,
+--echo # of UNSIGNED, JSON, strings of other character sets
+--echo #
+CREATE TABLE f (id INT PRIMARY KEY, f FLOAT, x INT) ENGINE=InnoDB;
+INSERT INTO f VALUES (1, 1.2345678, 1), (2, 1.2345678, 5);
+--let $q1= SELECT f, COUNT(*) AS n, MAX(x) AS m FROM f GROUP BY f
+--let $q2= SELECT f, COUNT(DISTINCT x) AS n, 0 AS m FROM f GROUP BY f
+--let $q3= SELECT x AS f, MIN(f) AS n, MAX(f) AS m FROM f GROUP BY x
+--let $q4= SELECT id AS f, f AS n, x AS m FROM f
+eval CREATE MATERIALIZED VIEW f1 ENGINE=InnoDB AS $q1;
+eval CREATE MATERIALIZED VIEW f2 ENGINE=Aria AS $q2;
+eval CREATE MATERIALIZED VIEW f3 ENGINE=InnoDB AS $q3;
+eval CREATE MATERIALIZED VIEW f4 ENGINE=InnoDB AS $q4;
+--let $mview_columns= f + 0e0, n + 0e0, m + 0e0
+--let $step= 1
+while ($step < 4)
+{
+  if ($step == 1)
+  {
+    DELETE FROM f WHERE id = 2;
+  }
+  if ($step == 2)
+  {
+    INSERT INTO f VALUES (4, 1.2345678, 9), (5, 7.6543218, 9);
+  }
+  if ($step == 3)
+  {
+    DELETE FROM f WHERE id = 5;
+  }
+  --let $mview= f1
+  --let $mview_select= $q1
+  --source ../include/check.inc
+  --let $mview= f2
+  --let $mview_select= $q2
+  --source ../include/check.inc
+  --let $mview= f3
+  --let $mview_select= $q3
+  --source ../include/check.inc
+  --let $mview= f4
+  --let $mview_select= $q4
+  --source ../include/check.inc
+  --inc $step
+}
+DROP MATERIALIZED VIEW f1, f2, f3, f4;
+DROP TABLE f;
+
+--echo # sums of DOUBLE, of UNSIGNED, and JSON_ARRAYAGG
+CREATE TABLE s (id INT PRIMARY KEY, g INT, a DOUBLE, u BIGINT UNSIGNED) ENGINE=InnoDB;
+INSERT INTO s VALUES (1, 1, 1.5, 15), (2, 1, 2.5, 18446744073709551615), (3, 2, 7, 1);
+--let $q1= SELECT g, SUM(a) AS s, AVG(a) AS av FROM s GROUP BY g
+--let $q2= SELECT g, SUM(u) AS s, AVG(u) AS av FROM s GROUP BY g
+--let $q3= SELECT id AS g, JSON_ARRAYAGG(u) AS s, 0 AS av FROM s GROUP BY id
+eval CREATE MATERIALIZED VIEW n1 ENGINE=InnoDB AS $q1;
+eval CREATE MATERIALIZED VIEW n2 ENGINE=Aria AS $q2;
+eval CREATE MATERIALIZED VIEW n3 ENGINE=InnoDB AS $q3;
+--source ../include/wait.inc
+--let $refreshes= query_get_value(SHOW STATUS LIKE 'Mview_refresh_full_refreshes', Value, 1)
+--let $errors= query_get_value(SHOW STATUS LIKE 'Mview_refresh_apply_errors', Value, 1)
+--let $mview_columns=
+--let $step= 1
+while ($step < 4)
+{
+  if ($step == 1)
+  {
+    INSERT INTO s VALUES (4, 1, 1e20, 18446744073709551615);
+  }
+  if ($step == 2)
+  {
+    DELETE FROM s WHERE id = 4;
+  }
+  if ($step == 3)
+  {
+    UPDATE s SET a = NULL, u = 5 WHERE id = 2;
+  }
+  --let $mview= n1
+  --let $mview_select= $q1
+  --source ../include/check.inc
+  --let $mview= n2
+  --let $mview_select= $q2
+  --source ../include/check.inc
+  --let $mview= n3
+  --let $mview_select= $q3
+  --source ../include/check.inc
+  --inc $step
+}
+--echo # without errors and without a refresh
+--let $refreshes2= query_get_value(SHOW STATUS LIKE 'Mview_refresh_full_refreshes', Value, 1)
+--let $errors2= query_get_value(SHOW STATUS LIKE 'Mview_refresh_apply_errors', Value, 1)
+--disable_query_log
+eval SELECT $refreshes2 - $refreshes AS refreshes, $errors2 - $errors AS errors;
+--enable_query_log
+DROP MATERIALIZED VIEW n1, n2, n3;
+DROP TABLE s;
+
+--echo # strings of other character sets
+CREATE TABLE l (id INT PRIMARY KEY, s VARCHAR(10), k INT) ENGINE=InnoDB CHARSET=latin1 COLLATE=latin1_swedish_ci;
+INSERT INTO l VALUES (1, 'a', 1), (2, 'b', 2);
+CREATE TABLE u (id INT PRIMARY KEY, s VARCHAR(10), k INT) ENGINE=InnoDB CHARSET=utf16;
+INSERT INTO u VALUES (1, 'ab', 1), (2, 'b', 1);
+--let $q1= SELECT k, MAX(s) AS m, MIN(s) AS n FROM l GROUP BY k
+--let $q2= SELECT s AS k, COUNT(DISTINCT id) AS m, COUNT(*) AS n FROM u GROUP BY s
+--let $q3= SELECT k, MAX(s) AS m, 0 AS n FROM u GROUP BY k
+--let $q4= SELECT s AS k, COUNT(DISTINCT id) AS m, COUNT(*) AS n FROM l GROUP BY s
+--let $q5= SELECT id AS k, s AS m, CONCAT(s, CHAR(92), s, CHAR(39)) AS n FROM u
+eval CREATE MATERIALIZED VIEW l1 ENGINE=InnoDB AS $q1;
+eval CREATE MATERIALIZED VIEW l2 ENGINE=Aria AS $q2;
+eval CREATE MATERIALIZED VIEW l3 ENGINE=InnoDB AS $q3;
+eval CREATE MATERIALIZED VIEW l4 ENGINE=InnoDB AS $q4;
+eval CREATE MATERIALIZED VIEW l5 ENGINE=InnoDB AS $q5;
+--let $mview_columns= LOWER(CONVERT(k USING utf8mb4)), LOWER(CONVERT(m USING utf8mb4)), LOWER(CONVERT(n USING utf8mb4))
+--let $step= 1
+while ($step < 3)
+{
+  if ($step == 1)
+  {
+    INSERT INTO l VALUES (3, 'A', 1), (4, 'a', 1), (5, 'B', 1), (6, 'é', 2);
+    INSERT INTO u VALUES (4, 'AB', 1), (5, 'ü', 2), (6, '😀', 3);
+  }
+  if ($step == 2)
+  {
+    DELETE FROM l WHERE id IN (5, 6);
+    DELETE FROM u WHERE id = 2;
+  }
+  --let $mview= l1
+  --let $mview_select= $q1
+  --source ../include/check.inc
+  --let $mview= l2
+  --let $mview_select= $q2
+  --source ../include/check.inc
+  --let $mview= l3
+  --let $mview_select= $q3
+  --source ../include/check.inc
+  --let $mview= l4
+  --let $mview_select= $q4
+  --source ../include/check.inc
+  --let $mview= l5
+  --let $mview_select= $q5
+  --source ../include/check.inc
+  --inc $step
+}
+DROP MATERIALIZED VIEW l1, l2, l3, l4, l5;
+DROP TABLE l, u;

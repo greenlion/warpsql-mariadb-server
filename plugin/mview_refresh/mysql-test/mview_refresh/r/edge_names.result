@@ -1,0 +1,51 @@
+call mtr.add_suppression("MVIEW_REFRESH");
+SET NAMES utf8mb4;
+#
+# TRUNCATE of tables whose names are written in unusual ways
+#
+CREATE TABLE `t``b` (id INT PRIMARY KEY, x INT) ENGINE=InnoDB;
+CREATE TABLE tn (id INT PRIMARY KEY, x INT) ENGINE=InnoDB;
+CREATE TABLE `tä` (id INT PRIMARY KEY, x INT) ENGINE=InnoDB;
+INSERT INTO `t``b` VALUES (1, 1);
+INSERT INTO tn VALUES (1, 1);
+INSERT INTO `tä` VALUES (1, 1);
+CREATE MATERIALIZED VIEW t1 ENGINE=InnoDB AS SELECT id, x FROM `t``b`;
+CREATE MATERIALIZED VIEW t2 ENGINE=InnoDB AS SELECT id, x FROM tn;
+CREATE MATERIALIZED VIEW t3 ENGINE=InnoDB AS SELECT id, x FROM `tä`;
+TRUNCATE TABLE `t``b`;
+t1: 0 rows, 0 missing, 0 extra
+t2: 1 rows, 0 missing, 0 extra
+t3: 1 rows, 0 missing, 0 extra
+USE mysql;
+TRUNCATE TABLE test.
+tn;
+USE test;
+t1: 0 rows, 0 missing, 0 extra
+t2: 0 rows, 0 missing, 0 extra
+t3: 1 rows, 0 missing, 0 extra
+INSERT INTO tn VALUES (2, 2);
+USE mysql;
+TRUNCATE TABLE test /* it's */ . /* a comment */ tn;
+USE test;
+t1: 0 rows, 0 missing, 0 extra
+t2: 0 rows, 0 missing, 0 extra
+t3: 1 rows, 0 missing, 0 extra
+INSERT INTO tn VALUES (3, 3);
+USE mysql;
+TRUNCATE TABLE `test` . # a comment
+`tn`;
+USE test;
+t1: 0 rows, 0 missing, 0 extra
+t2: 0 rows, 0 missing, 0 extra
+t3: 1 rows, 0 missing, 0 extra
+SET character_set_client = latin1;
+SET @s = CONCAT('TRUNCATE TABLE `t', _latin1 X'E4', '`');
+PREPARE s FROM @s;
+EXECUTE s;
+DEALLOCATE PREPARE s;
+SET character_set_client = utf8mb4;
+t1: 0 rows, 0 missing, 0 extra
+t2: 0 rows, 0 missing, 0 extra
+t3: 0 rows, 0 missing, 0 extra
+DROP MATERIALIZED VIEW t1, t2, t3;
+DROP TABLE `t``b`, tn, `tä`;

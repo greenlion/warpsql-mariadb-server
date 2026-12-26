@@ -1,0 +1,61 @@
+call mtr.add_suppression("MVIEW_REFRESH");
+SET NAMES utf8mb4;
+#
+# An ON condition that reads the columns of an outer joined table: a row
+# that comes or goes changes rows of the join that it is not part of
+#
+CREATE TABLE a (id INT PRIMARY KEY, x INT) ENGINE=InnoDB;
+CREATE TABLE c (id INT PRIMARY KEY, a INT, k INT) ENGINE=InnoDB;
+CREATE TABLE d (id INT PRIMARY KEY, k INT) ENGINE=InnoDB;
+INSERT INTO a VALUES (1, 1), (2, 2);
+INSERT INTO d VALUES (1, 0), (2, 5);
+CREATE MATERIALIZED VIEW o5 ENGINE=InnoDB AS SELECT d.id AS did, COUNT(*) AS n, COUNT(c.id) AS cn FROM a LEFT JOIN c ON c.a = a.id JOIN d ON d.k = COALESCE(c.k, 0) GROUP BY d.id;
+CREATE MATERIALIZED VIEW o6 ENGINE=InnoDB AS WITH x AS (SELECT a, k, COUNT(*) AS n FROM c GROUP BY a, k) SELECT a.id AS aid, x.n AS cid, d.id AS did FROM a LEFT JOIN x ON x.a = a.id JOIN d ON d.k = COALESCE(x.k, 0);
+CREATE MATERIALIZED VIEW o1 ENGINE=InnoDB AS SELECT a.id AS aid, c.id AS cid, d.id AS did FROM a LEFT JOIN c ON c.a = a.id JOIN d ON d.k = COALESCE(c.k, 0);
+CREATE MATERIALIZED VIEW o2 ENGINE=InnoDB AS SELECT a.id AS aid, c.id AS cid, d.id AS did FROM a LEFT JOIN (d LEFT JOIN c ON c.k = d.k) ON a.x = COALESCE(c.a, 1);
+CREATE MATERIALIZED VIEW o3 ENGINE=InnoDB AS SELECT a.id AS aid, c.id AS cid, d.id AS did FROM a LEFT JOIN c ON c.a = a.id LEFT JOIN d ON d.k = c.k;
+CREATE MATERIALIZED VIEW o4 ENGINE=InnoDB AS SELECT a.id AS aid, c.id AS cid, d.id AS did FROM a LEFT JOIN c ON c.a = a.id LEFT JOIN d ON d.k = COALESCE(c.k, 0);
+INSERT INTO c VALUES (1, 1, 7);
+o1: 1 rows, 0 missing, 0 extra
+o2: 3 rows, 0 missing, 0 extra
+o3: 2 rows, 0 missing, 0 extra
+o4: 2 rows, 0 missing, 0 extra
+o5: 1 rows, 0 missing, 0 extra
+o6: 1 rows, 0 missing, 0 extra
+UPDATE c SET k = 5;
+o1: 2 rows, 0 missing, 0 extra
+o2: 3 rows, 0 missing, 0 extra
+o3: 2 rows, 0 missing, 0 extra
+o4: 2 rows, 0 missing, 0 extra
+o5: 2 rows, 0 missing, 0 extra
+o6: 2 rows, 0 missing, 0 extra
+INSERT INTO c VALUES (2, 2, 0), (3, 2, 5);
+o1: 3 rows, 0 missing, 0 extra
+o2: 3 rows, 0 missing, 0 extra
+o3: 3 rows, 0 missing, 0 extra
+o4: 3 rows, 0 missing, 0 extra
+o5: 2 rows, 0 missing, 0 extra
+o6: 3 rows, 0 missing, 0 extra
+UPDATE c SET a = 3 - a;
+o1: 3 rows, 0 missing, 0 extra
+o2: 3 rows, 0 missing, 0 extra
+o3: 3 rows, 0 missing, 0 extra
+o4: 3 rows, 0 missing, 0 extra
+o5: 2 rows, 0 missing, 0 extra
+o6: 3 rows, 0 missing, 0 extra
+DELETE FROM c;
+o1: 2 rows, 0 missing, 0 extra
+o2: 3 rows, 0 missing, 0 extra
+o3: 2 rows, 0 missing, 0 extra
+o4: 2 rows, 0 missing, 0 extra
+o5: 1 rows, 0 missing, 0 extra
+o6: 2 rows, 0 missing, 0 extra
+DROP MATERIALIZED VIEW o1, o2, o4, o5, o6;
+# a view whose conditions reject NULL is not refreshed completely
+INSERT INTO c VALUES (1, 1, 5), (2, 2, 7);
+UPDATE c SET k = 12 - k;
+o3: 2 rows, 0 missing, 0 extra
+refreshes
+0
+DROP MATERIALIZED VIEW o3;
+DROP TABLE a, c, d;

@@ -1,0 +1,35 @@
+#
+# A TIMESTAMP literal in the query of a view
+#
+CREATE TABLE t (a INT, tm DATETIME, ts TIMESTAMP NULL) ENGINE=InnoDB;
+INSERT INTO t VALUES (1, '2024-01-01 00:00:00', '2024-01-01 00:00:00'), (1, '2025-01-01 00:00:00', '2025-01-01 00:00:00');
+CREATE MATERIALIZED VIEW v ENGINE=InnoDB REFRESH MANUAL AS SELECT a, COUNT(*) AS n FROM t WHERE tm < TIMESTAMP'2024-02-29 12:30:00' GROUP BY a;
+CREATE MATERIALIZED VIEW w ENGINE=InnoDB REFRESH MANUAL AS SELECT a, COUNT(*) AS n FROM t WHERE ts < TIMESTAMP'2024-02-29 12:30:00' GROUP BY a;
+SELECT * FROM v;
+a	n
+1	1
+SELECT * FROM w;
+a	n
+1	1
+REFRESH MATERIALIZED VIEW v;
+SELECT * FROM v;
+a	n
+1	1
+DROP MATERIALIZED VIEW v, w;
+DROP TABLE t;
+#
+# DROP MATERIALIZED VIEW, and ALTER TABLE of the base table, while CREATE
+# MATERIALIZED VIEW fills the view: no deadlock and no lock wait timeout
+#
+CREATE TABLE t (id INT PRIMARY KEY, a INT, b INT) ENGINE=InnoDB;
+INSERT INTO t SELECT seq, seq % 7, seq FROM seq_1_to_4000;
+connect  con1, localhost, root,,;
+SET SESSION lock_wait_timeout = 15;
+connection default;
+SET SESSION lock_wait_timeout = 15;
+SHOW TABLES;
+Tables_in_test
+t
+disconnect con1;
+SET SESSION lock_wait_timeout = DEFAULT;
+DROP TABLE t;

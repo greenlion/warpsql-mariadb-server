@@ -247,6 +247,8 @@ std::string serialize(const Mview_def &def)
     put_num(&rec, 'k', (int) table.key_kind);
     put_num(&rec, 'n', table.null_supplying);
     put_num(&rec, 'h', table.hidden);
+    if (table.null_extension_read)
+      put_num(&rec, 'x', 1);
     put(&rec, 'p', table.pk_columns);
     put(&rec, 'c', table.key_columns);
     put(&rec, 'r', table.ref_columns);
@@ -316,6 +318,7 @@ bool deserialize_table(const std::string &record, Mview_table *table)
     case 'k': table->key_kind= (Mview_key_kind) r.num(); break;
     case 'n': table->null_supplying= r.num(); break;
     case 'h': table->hidden= r.num(); break;
+    case 'x': table->null_extension_read= r.num(); break;
     case 'p': table->pk_columns.push_back(r.value); break;
     case 'c': table->key_columns.push_back(r.value); break;
     case 'r': table->ref_columns.push_back(r.value); break;
@@ -678,6 +681,7 @@ class Internal_session
   const ha_rows m_select_limit;
   Time_zone *m_time_zone;
   sp_rcontext *m_spcont;
+  const Mview_variables m_formats;
 #ifdef HAVE_REPLICATION
   bool m_gtid_pending= false;
 #endif
@@ -693,7 +697,7 @@ public:
     m_cl_connection(thd->variables.collation_connection),
     m_select_limit(thd->variables.select_limit),
     m_time_zone(thd->variables.time_zone),
-    m_spcont(thd->spcont)
+    m_spcont(thd->spcont), m_formats(thd)
   {
     /*
       It is still the session of the user: they see it in the process list,
@@ -1371,6 +1375,47 @@ bool is_null_supplying(const TABLE_LIST *tl)
   return false;
 }
 
+/** Is a table in a join nest, or is it the nest */
+bool in_nest(const TABLE_LIST *tl, const TABLE_LIST *nest)
+{
+  for ( ; tl; tl= tl->embedding)
+    if (tl == nest)
+      return true;
+  return false;
+}
+
+/** See Mview_table::null_extension_read */
+bool is_null_extension_read(List<TABLE_LIST> *operands, const TABLE_LIST *leaf)
+{
+  const table_map map= leaf->table->map;
+  List_iterator_fast<TABLE_LIST> it(*operands);
+  while (const TABLE_LIST *operand= it++)
+  {
+    const Item *cond= operand->on_expr;
+    if (cond && (cond->used_tables() & map) &&
+        !(cond->not_null_tables() & map))
+    {
+      /* The outer joins that NULL-extend the table before the condition is
+         evaluated */
+      for (const TABLE_LIST *tl= leaf; tl; tl= tl->embedding)
+      {
+        if (tl == operand ||
+            !(tl->outer_join & (JOIN_TYPE_LEFT | JOIN_TYPE_RIGHT)))
+          continue;
+        if (in_nest(tl, operand) ||
+            (!(operand->outer_join & (JOIN_TYPE_LEFT | JOIN_TYPE_RIGHT)) &&
+             tl != operand->embedding &&
+             (!operand->embedding || in_nest(tl, operand->embedding))))
+          return true;
+      }
+    }
+    if (operand->nested_join &&
+        is_null_extension_read(&operand->nested_join->join_list, leaf))
+      return true;
+  }
+  return false;
+}
+
 std::string print_from(THD *thd, SELECT_LEX *sl, enum_query_type type)
 {
   StringBuffer<1024> buffer(&my_charset_utf8mb4_bin);
@@ -1407,6 +1452,8 @@ bool build_tables(THD *thd, SELECT_LEX *sl, const Mview_analysis &analysis,
     mt.table= to_std(tl->table_name);
     mt.alias= to_std(tl->alias);
     mt.null_supplying= is_null_supplying(tl);
+    mt.null_extension_read= !analysis.is_aggregate && mt.null_supplying &&
+                            is_null_extension_read(&sl->top_join_list, tl);
     for (const TABLE_LIST *other : leaves)
     {
       if (tl->alias.streq(other->alias))
@@ -2159,6 +2206,7 @@ bool analyse_definition(THD *thd, const Mview_block &block,
 {
   LEX *lex= thd->lex;
   SELECT_LEX *sl= block.unit->first_select();
+  const Mview_variables formats(thd);          // the types depend on them
   /*
     The resolver keeps the expressions printable for CREATE VIEW (it looks
     at SQLCOM_CREATE_VIEW and at the context analysis flag).
@@ -2932,6 +2980,11 @@ bool mview_def_from_share(const TABLE_SHARE *share, Mview_def *def,
     *reason= "damaged";
     return true;
   }
+  for (Mview_agg_state &state : def->states)
+    for (uint i= 0; i < share->fields; i++)
+      if (state.kind == Mview_agg_state::SUM &&
+          state.column == share->field[i]->field_name.str)
+        state.approximate= share->field[i]->type() == MYSQL_TYPE_DOUBLE;
   return false;
 }
 
@@ -3269,13 +3322,12 @@ void mview_note_commit(THD *thd, const char *file, uint64_t pos)
 {
   thd->mview_commit_position= binlog_position(file, pos);
   thd->mview_commit_reset_count= mysql_bin_log.get_reset_master_count();
+  thd->mview_commit_applied= false;
 }
 
 
-bool mview_session_is_applied(THD *thd)
+static bool is_commit_applied(THD *thd)
 {
-  if (!thd->mview_commit_position)
-    return true;
   const uint64_t applied= mview_applied_position;
   const uint64_t reset_count= mview_applied_reset_count;
   /* After RESET MASTER the position starts again, after it was unknown */
@@ -3287,6 +3339,23 @@ bool mview_session_is_applied(THD *thd)
     return true;
   /* The commit is the position where its transaction starts */
   return applied > thd->mview_commit_position;
+}
+
+
+bool mview_session_is_applied(THD *thd)
+{
+  if (!thd->mview_commit_position || thd->mview_commit_applied)
+    return true;
+  if (!is_commit_applied(thd))
+    return false;
+  /*
+    A REPEATABLE READ transaction reads the views as they were when it made
+    its snapshot, which may have been before the commit was applied.
+  */
+  if (thd->tx_isolation >= ISO_REPEATABLE_READ && thd->transaction->all.ha_list)
+    return false;
+  thd->mview_commit_applied= true;
+  return true;
 }
 
 /* ------------------------------------------------------------------ */

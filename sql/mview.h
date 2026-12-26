@@ -63,6 +63,13 @@
 class THD;
 struct LEX;
 
+/**
+  The value of div_precision_increment that the rows of all views are computed
+  with, whatever the session that fills them, or the server, has: rows that are
+  computed later must be in the same groups.
+*/
+#define MVIEW_DIV_PRECISION_INCREMENT 4
+
 enum class Mview_refresh_mode
 {
   MANUAL= 0,      ///< Only REFRESH MATERIALIZED VIEW changes the contents
@@ -93,6 +100,13 @@ struct Mview_table
   std::vector<std::string> key_columns;
   /// The table of a hidden view of the same view
   bool hidden= false;
+  /**
+    Join views: an ON condition that does not reject NULL reads columns of the
+    instance after an outer join has NULL-extended it. A row of the instance
+    that comes or goes changes rows of the join that it is not a part of: a
+    change of the table refreshes the view completely.
+  */
+  bool null_extension_read= false;
   /// Every column of the instance that the view references, plus the key
   std::vector<std::string> ref_columns;
 
@@ -118,6 +132,14 @@ struct Mview_agg_state
   std::string arg_sql;   ///< The argument as SQL over the join aliases
   std::string full_sql;  ///< The complete aggregate as SQL
   int count_state= -1;   ///< SUM: index of the COUNT state of the argument
+
+  // Set by mview_def_from_share() only
+  /**
+    The sum of FLOAT or DOUBLE values. What was lost in the digits of a larger
+    sum does not come back when a value is subtracted: the groups that lose
+    values are computed again.
+  */
+  bool approximate= false;
 };
 
 /**

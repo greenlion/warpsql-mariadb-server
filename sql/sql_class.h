@@ -5118,6 +5118,8 @@ public:
   */
   uint64 mview_commit_position= 0;
   uint64 mview_commit_reset_count= 0;
+  /** The views had that transaction when no snapshot was open */
+  bool mview_commit_applied= false;
 
   void give_protection_error();
   /*

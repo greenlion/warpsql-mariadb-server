@@ -1,0 +1,65 @@
+--source include/have_sequence.inc
+--source include/have_innodb.inc
+--source include/have_binlog_format_row.inc
+call mtr.add_suppression("MVIEW_REFRESH");
+SET NAMES utf8mb4;
+--echo #
+--echo # RESET MASTER while the daemon follows the binary log
+--echo #
+CREATE TABLE b (id INT PRIMARY KEY, x INT) ENGINE=InnoDB;
+CREATE MATERIALIZED VIEW v ENGINE=InnoDB AS SELECT id, x FROM b;
+INSERT INTO b SELECT seq, seq FROM seq_10_to_900;
+--let $mview= v
+--let $mview_select= SELECT id, x FROM b
+--source ../include/check.inc
+RESET MASTER;
+INSERT INTO b VALUES (5000, 1);
+--source ../include/check.inc
+--echo # the new file is longer than the old one was
+RESET MASTER;
+INSERT INTO b SELECT seq, seq FROM seq_10000_to_20000;
+--source ../include/check.inc
+DROP MATERIALIZED VIEW v;
+DROP TABLE b;
+
+--echo #
+--echo # A second TRUNCATE while the batch waits for a lock
+--echo #
+CREATE TABLE t1 (id INT PRIMARY KEY, x INT) ENGINE=InnoDB;
+CREATE TABLE t2 (id INT PRIMARY KEY, g INT) ENGINE=InnoDB;
+CREATE TABLE t3 LIKE t2;
+INSERT INTO t2 VALUES (1, 1);
+INSERT INTO t3 VALUES (1, 1);
+CREATE MATERIALIZED VIEW v1 ENGINE=InnoDB AS SELECT id, x FROM t1;
+CREATE MATERIALIZED VIEW v2 ENGINE=InnoDB AS SELECT t2.g, COUNT(*) AS n FROM t2 JOIN t3 ON t2.g = t3.g GROUP BY t2.g;
+--source ../include/wait.inc
+--let $rounds= 5
+while ($rounds)
+{
+connect (con1, localhost, root,,);
+BEGIN;
+INSERT INTO t2 VALUES (100, 1);
+connection default;
+INSERT INTO t3 VALUES (5, 2);
+TRUNCATE TABLE t1;
+--sleep 0.3
+INSERT INTO t1 VALUES (7, 7);
+--sleep 0.3
+TRUNCATE TABLE t1;
+--sleep 0.2
+connection con1;
+COMMIT;
+DELETE FROM t2 WHERE id = 100;
+disconnect con1;
+connection default;
+DELETE FROM t3 WHERE id = 5;
+--let $mview= v1
+--let $mview_select= SELECT id, x FROM t1
+--source ../include/check.inc
+--let $mview= v2
+--let $mview_select= SELECT t2.g, COUNT(*) AS n FROM t2 JOIN t3 ON t2.g = t3.g GROUP BY t2.g
+--source ../include/check.inc
+--dec $rounds
+}
+DROP MATERIALIZED VIEW v1, v2;
+DROP TABLE t1, t2, t3;

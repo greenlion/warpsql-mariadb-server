@@ -563,6 +563,9 @@ struct Options
   bool use_manual{false};
   /// The time zone of the session is UTC.
   bool session_utc{true};
+  /// group_concat_max_len is the global value, which the views are computed
+  /// with.
+  bool default_concat_length{true};
   bool use_foreign_keys{true};
   bool use_filter_tree{true};
   bool partial{true};
@@ -612,6 +615,10 @@ bool rewrite_statement(THD *thd, LEX *lex, const char *text, size_t length,
 
 /** Does the session have a temporary table with this name? */
 bool is_temporary(THD *thd, const std::string &db, const std::string &table);
+
+/** Has the text the name of an aggregate function whose value
+    group_concat_max_len cuts? */
+bool is_cut_to_length(const std::string &text);
 
 /** Can the user read the table? */
 bool can_select(THD *thd, const std::string &db, const std::string &table);

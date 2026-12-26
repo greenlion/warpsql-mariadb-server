@@ -132,6 +132,9 @@ and derived tables.
   and system-versioned tables as base tables;
 * index hints, partition selection and locking clauses.
 
+Views are always computed with a `div_precision_increment` of 4 and the global
+`group_concat_max_len`, whatever the session that creates them has.
+
 If the select list has a name twice, the later column gets a number (`id`,
 `id_2`), with a note.
 
@@ -191,7 +194,7 @@ aggregation, all columns that can be compared exactly.
 | View | Method |
 |---|---|
 | Joins without aggregation | The rows that belong to the changed base table rows are computed again |
-| `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, and `STDDEV`/`VARIANCE` of integers and decimals with up to 13 digits, with inner joins | The changes are added to the stored states. A group is computed again when its minimum or maximum is deleted |
+| `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, and `STDDEV`/`VARIANCE` of integers and decimals with up to 13 digits, with inner joins | The changes are added to the stored states. A group is computed again when its minimum or maximum is deleted, or when it loses a value of a `FLOAT` or `DOUBLE` sum |
 | Other aggregate functions, such as `COUNT(DISTINCT)` and `GROUP_CONCAT`, and aggregation over outer joins | The changed groups are computed again |
 
 To compute rows or groups again, the plugin may briefly take read locks on base
@@ -203,6 +206,9 @@ tables. `mview_refresh_pin_duty_percent` limits the time it spends on that.
 * DML that was logged in statement format;
 * changes to a table that a foreign key with `CASCADE`, `SET NULL` or
   `SET DEFAULT` connects to a base table;
+* a change to a table on the optional side of an outer join, when a later `ON`
+  condition in a view without aggregation accepts its missing rows (such as
+  `ON d.id = COALESCE(c.x, 0)`);
 * changes to compressed columns, and to temporal columns in the old storage format
   from before MySQL 5.6;
 * a transaction that needs more memory than `mview_refresh_transaction_memory`.
@@ -279,7 +285,8 @@ Views* (SIGMOD 2001).
   locking reads;
 * queries in a transaction that has already changed data, under `LOCK TABLES`, or
   with the isolation level `SERIALIZABLE`;
-* queries with the SQL modes `ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES` or `ORACLE`;
+* queries with the SQL modes `ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES` or `ORACLE`, or
+  with a `div_precision_increment` other than 4;
 * `LIKE` and functions on a string column that the view groups by, unless its
   collation is binary without padding, such as `utf8mb4_nopad_bin`.
 

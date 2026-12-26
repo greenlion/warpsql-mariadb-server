@@ -19,7 +19,7 @@
 --let CHECK_ORDERED = $mvr_ordered
 --let CHECK_USER = `SELECT SUBSTRING_INDEX(USER(), '@', 1)`
 --let CHECK_DB = `SELECT DATABASE()`
---let CHECK_SESSION = `SELECT CONCAT('sql_mode=''', @@sql_mode, ''', time_zone=''', @@time_zone, ''', div_precision_increment=', @@div_precision_increment, ', mview_rewrite_use_manual_views=', @@mview_rewrite_use_manual_views, ', mview_rewrite_use_foreign_keys=', @@mview_rewrite_use_foreign_keys, ', mview_rewrite_partial=', @@mview_rewrite_partial, ', transaction_isolation=''', @@transaction_isolation, ''', character_set_client=', @@character_set_client, ', character_set_results=', @@character_set_client, ', collation_connection=', @@collation_connection)`
+--let CHECK_SESSION = `SELECT CONCAT('sql_mode=''', @@sql_mode, ''', time_zone=''', @@time_zone, ''', div_precision_increment=', @@div_precision_increment, ', lc_time_names=', @@lc_time_names, ', group_concat_max_len=', @@group_concat_max_len, ', mview_rewrite_use_manual_views=', @@mview_rewrite_use_manual_views, ', mview_rewrite_use_foreign_keys=', @@mview_rewrite_use_foreign_keys, ', mview_rewrite_partial=', @@mview_rewrite_partial, ', transaction_isolation=''', @@transaction_isolation, ''', character_set_client=', @@character_set_client, ', character_set_results=', @@character_set_client, ', collation_connection=', @@collation_connection)`
 --echo $mvr_query;
 perl;
   use strict;

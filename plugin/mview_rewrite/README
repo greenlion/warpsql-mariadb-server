@@ -92,8 +92,9 @@ Statements that are not rewritten
 - in a transaction that has changed data, under LOCK TABLES, with the
   isolation level SERIALIZABLE;
 - with the sql_mode ANSI_QUOTES, NO_BACKSLASH_ESCAPES, ORACLE, or one that
-  changes the value of expressions; with a div_precision_increment that is not
-  the global one;
+  changes the value of expressions; with a div_precision_increment other than
+  4, which all views are computed with; GROUP_CONCAT() and the like with a
+  group_concat_max_len that is not the global one;
 - expressions of a string column of the GROUP BY of a view, other than
   comparisons, unless its collation is a binary one without padding: 'a' and
   'A' are one group, and the view has one of them.

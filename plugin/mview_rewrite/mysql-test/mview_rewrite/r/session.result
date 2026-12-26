@@ -143,7 +143,7 @@ g	SUM(v)
 1	30
 2	30
 Warnings:
-Note	1105	mview_rewrite: not rewritten: div_precision_increment is not the global value
+Note	1105	mview_rewrite: not rewritten: div_precision_increment is not the default, which the views are computed with
 SET div_precision_increment = DEFAULT;
 SET sql_mode = 'ANSI_QUOTES';
 SELECT g, SUM(v) FROM t GROUP BY g;

@@ -283,6 +283,8 @@ private:
 
   Agg_mode m_mode{Agg_mode::NONE};
   bool m_grouped_query{false};
+  /// The view is one row, also if its tables are empty (no GROUP BY).
+  bool m_one_row_view{false};
   int m_compensations{0};
   bool m_in_having{false};
   bool m_in_select{false};
@@ -1211,6 +1213,12 @@ bool Matcher::translate_agg(const Expr &e, std::string *out)
            sql_mview.cc) */
         const int s= state_of(Mview_agg_state::SUM);
         if (s < 0) break;
+        /* the difference of two large sums of floating point numbers is mostly
+           rounding errors */
+        if (m_view_table->columns[
+              m_view_table->find(m_v.outputs[s].column)].tclass ==
+            Type_class::REAL)
+          break;
         const int c= m_v.state_count[m_v.outputs[s].state];
         if (c < 0) break;
         int q= -1;
@@ -1272,6 +1280,9 @@ bool Matcher::translate_agg(const Expr &e, std::string *out)
     {
       const View_output &o= m_v.outputs[i];
       if (o.kind != View_output::STATE) continue;
+      if (!m_st->options.default_concat_length &&
+          !e.pieces.empty() && is_cut_to_length(e.pieces[0]))
+        continue;
       if (match(e, *m_v.block.select[i].expr) && output_usable(i))
       {
         *out= view_column(o.column);
@@ -1301,6 +1312,8 @@ bool Matcher::translate_agg(const Expr &e, std::string *out)
                           e.sumfunc == Item_sum::MAX_FUNC || e.distinct ||
                           bit_and_or;
   if (!idempotent) return false;
+  /* MAX(5) of no rows is NULL */
+  if (m_one_row_view) return false;
   if (exact)
   {
     /* the value of the group: MIN and MAX of a group expression */
@@ -1424,20 +1437,23 @@ bool Matcher::decide_mode()
     m_mode= Agg_mode::NONE;
     return true;
   }
+  m_one_row_view= true;
+  for (const View_output &o : m_v.outputs)
+    if (o.kind == View_output::GROUP) m_one_row_view= false;
+  if (m_one_row_view)
+  {
+    /* that row is there without rows of the tables as well */
+    if (!m_q.group.empty() || !m_q.aggregated())
+      return fail("the view is one row, the query has groups or rows");
+    m_mode= Agg_mode::EXACT;
+    return true;
+  }
   if (!m_q.aggregated())
   {
     if (!m_q.distinct)
       return fail("an aggregate view for a query without aggregation");
     m_mode= Agg_mode::DISTINCT;
     return true;
-  }
-  /* the one row of a view without groups is there without rows as well */
-  if (!m_q.group.empty())
-  {
-    bool groups= false;
-    for (const View_output &o : m_v.outputs)
-      if (o.kind == View_output::GROUP) groups= true;
-    if (!groups) return fail("the view has no groups");
   }
   /* every GROUP BY expression of the query is one of the view */
   std::vector<bool> view_group_used(m_v.outputs.size(), false);
@@ -1472,6 +1488,12 @@ bool Matcher::decide_mode()
     m_mode= all ? Agg_mode::EXACT : Agg_mode::ROLLUP;
   }
   return true;
+}
+
+/** Is it a value that is printed as a number, perhaps */
+static bool is_constant(const Expr &e)
+{
+  return e.kind == Expr::LITERAL || e.kind == Expr::PARAM;
 }
 
 bool Matcher::build_sql(const std::vector<std::string> &where_in,
@@ -1511,6 +1533,9 @@ bool Matcher::build_sql(const std::vector<std::string> &where_in,
       return fail("a join condition cannot be computed from the view");
     where.push_back("(" + s + ")");
   }
+  /* an aggregation without groups has a row when no row matches */
+  if (m_one_row_view && !where.empty())
+    return fail("a condition on the rows of a view that is one row");
   for (const Expr_ptr &h : m_q.having)
   {
     std::string s;
@@ -1533,7 +1558,9 @@ bool Matcher::build_sql(const std::vector<std::string> &where_in,
     for (size_t i= 0; i < m_q.group.size(); i++)
     {
       std::string s;
-      const bool ok= m_mode == Agg_mode::NONE
+      /* a number would be a position of the select list */
+      const bool ok= is_constant(*m_q.group[i]) ? (s= "'1'", true) :
+                     m_mode == Agg_mode::NONE
                           ? translate_plain(*m_q.group[i], &s)
                           : group_value(*m_q.group[i], &s);
       if (!ok) return fail("a GROUP BY expression cannot be computed");
@@ -1550,6 +1577,8 @@ bool Matcher::build_sql(const std::vector<std::string> &where_in,
   for (const Order_item &o : m_q.order)
   {
     std::string s;
+    /* a constant orders nothing, and would be a position */
+    if (o.expr && is_constant(*o.expr)) continue;
     if (o.position > 0)
       s= std::to_string(o.position);
     else if (!translate(*o.expr, false, &s))
@@ -1562,9 +1591,11 @@ bool Matcher::build_sql(const std::vector<std::string> &where_in,
     for (size_t i= 0; i < m_q.group.size(); i++)
     {
       std::string s;
+      if (is_constant(*m_q.group[i])) continue;
       if (!group_value(*m_q.group[i], &s))
         return fail("a GROUP BY expression cannot be computed");
-      order+= (i ? ", " : "") + s + (m_q.group_desc[i] ? " DESC" : "");
+      order+= (order.empty() ? "" : ", ") + s +
+              (m_q.group_desc[i] ? " DESC" : "");
     }
   }
   if (!order.empty()) sql+= " ORDER BY " + order;
@@ -1669,7 +1700,7 @@ bool Matcher::run(Candidate *candidate)
      only a regrouping computes */
   if (!build_sql(where, candidate))
   {
-    if (m_mode != Agg_mode::EXACT) return false;
+    if (m_mode != Agg_mode::EXACT || m_one_row_view) return false;
     why.clear();
     m_mode= Agg_mode::ROLLUP;
     if (!build_sql(where, candidate)) return false;
@@ -1742,6 +1773,14 @@ void query_keys(const Registry &registry, const Block &q, Query_keys *keys)
 }
 
 } // namespace
+
+bool is_cut_to_length(const std::string &text)
+{
+  const std::string low= lower(text);
+  for (const char *name : {"group_concat", "json_arrayagg", "json_objectagg"})
+    if (low.find(name) != std::string::npos) return true;
+  return false;
+}
 
 /** Is it the same expression, as it is written? */
 static bool is_same(const Expr &a, const Expr &b)

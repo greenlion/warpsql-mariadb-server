@@ -406,6 +406,12 @@ rewrite_whole(THD *thd, LEX *lex, const char *text, size_t length,
       continue;
     }
 
+    if (!options.default_concat_length && is_cut_to_length(statement))
+    {
+      note("group_concat_max_len of the session is not the global value");
+      continue;
+    }
+
     /* The columns */
     std::string list;
     size_t column= 0;

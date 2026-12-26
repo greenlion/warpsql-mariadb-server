@@ -493,6 +493,15 @@ static bool is_utc(const Time_zone *tz)
 }
 
 
+/** Do GROUP_CONCAT() and others give values of the length that they have in
+    the views? */
+static bool is_default_concat_length(THD *thd)
+{
+  return thd->variables.group_concat_max_len ==
+         global_system_variables.group_concat_max_len;
+}
+
+
 /** The variables of the session that change the value of an expression are
     the ones that the views were computed with */
 static const char *check_variables(THD *thd)
@@ -504,9 +513,9 @@ static const char *check_variables(THD *thd)
   if (thd->variables.sql_mode & modes)
     return "sql_mode ANSI_QUOTES, NO_BACKSLASH_ESCAPES, ORACLE or one that "
            "changes the value of expressions";
-  if (thd->variables.div_precincrement !=
-      global_system_variables.div_precincrement)
-    return "div_precision_increment is not the global value";
+  if (thd->variables.div_precincrement != MVIEW_DIV_PRECISION_INCREMENT)
+    return "div_precision_increment is not the default, which the views are "
+           "computed with";
   const CHARSET_INFO *client= thd->variables.character_set_client;
   if (!is_supported_parser_charset(client) ||
       (client->mbmaxlen > 1 && strncmp(client->cs_name.str, "utf8", 4)))
@@ -570,7 +579,8 @@ bool Rewriter::may_rewrite(THD *thd, Mview_rewrite_state *state)
                   THDVAR(thd, use_foreign_keys) << 1 |
                   THDVAR(thd, use_filter_tree) << 2 |
                   THDVAR(thd, partial) << 3 | THDVAR(thd, trace) << 4 |
-                  is_utc(thd->variables.time_zone) << 5;
+                  is_utc(thd->variables.time_zone) << 5 |
+                  is_default_concat_length(thd) << 6;
   return true;
 }
 
@@ -585,6 +595,7 @@ bool Rewriter::rewrite(THD *thd, LEX *lex, const char *text, size_t length,
   options.sync_current= prepared || mview_session_is_applied(thd);
   options.use_manual= THDVAR(thd, use_manual_views);
   options.session_utc= is_utc(thd->variables.time_zone);
+  options.default_concat_length= is_default_concat_length(thd);
   options.use_foreign_keys= THDVAR(thd, use_foreign_keys);
   options.use_filter_tree= THDVAR(thd, use_filter_tree);
   options.partial= THDVAR(thd, partial);

@@ -1,0 +1,65 @@
+--source include/have_innodb.inc
+--source include/have_binlog_format_row.inc
+call mtr.add_suppression("MVIEW_REFRESH");
+--echo #
+--echo # Views of expressions that have the collation of the connection
+--echo #
+--let $errors= query_get_value(SHOW GLOBAL STATUS LIKE 'Mview_refresh_apply_errors', Value, 1)
+CREATE TABLE cc (id INT PRIMARY KEY, a INT, s VARCHAR(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci) ENGINE=InnoDB;
+--let $n= 2
+while ($n)
+{
+  if ($n == 2)
+  {
+    SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci;
+  }
+  if ($n == 1)
+  {
+    SET NAMES latin1;
+  }
+  INSERT INTO cc VALUES (1, 1, 'a'), (2, 2, 'A'), (3, 3, 'b');
+  --let $sel1= SELECT HEX(id DIV 2) AS s, COUNT(*) AS c, MAX(a) AS m FROM cc GROUP BY HEX(id DIV 2)
+  --let $sel2= SELECT CONCAT(id DIV 2, 'x') AS s, COUNT(*) AS c, MAX(CONCAT(a, 'y')) AS m FROM cc GROUP BY CONCAT(id DIV 2, 'x')
+  --let $sel3= SELECT s, COUNT(*) AS c, MIN(HEX(a)) AS m FROM cc GROUP BY s
+  eval CREATE MATERIALIZED VIEW v1 ENGINE=InnoDB AS $sel1;
+  eval CREATE MATERIALIZED VIEW v2 ENGINE=InnoDB AS $sel2;
+  eval CREATE MATERIALIZED VIEW v3 ENGINE=InnoDB AS $sel3;
+  SELECT table_name, column_name, column_type, collation_name FROM information_schema.columns WHERE table_name IN ('v1', 'v2', 'v3') AND collation_name IS NOT NULL ORDER BY 1, 2;
+  --let $step= 3
+  while ($step)
+  {
+    if ($step == 3)
+    {
+      INSERT INTO cc VALUES (4, 9, 'B'), (5, 1, 'c');
+    }
+    if ($step == 2)
+    {
+      UPDATE cc SET a = a + 1 WHERE id < 3;
+    }
+    if ($step == 1)
+    {
+      DELETE FROM cc WHERE id > 3;
+    }
+    --let $mview= v1
+    --let $mview_select= $sel1
+    --source ../include/check.inc
+    --let $mview= v2
+    --let $mview_select= $sel2
+    --source ../include/check.inc
+    --let $mview= v3
+    --let $mview_select= $sel3
+    --source ../include/check.inc
+    --dec $step
+  }
+  SELECT c, m FROM v3 ORDER BY c, m;
+  DROP MATERIALIZED VIEW v1, v2, v3;
+  DELETE FROM cc;
+  --dec $n
+}
+--let $now= query_get_value(SHOW GLOBAL STATUS LIKE 'Mview_refresh_apply_errors', Value, 1)
+if ($now != $errors)
+{
+  --echo The daemon had errors
+}
+SET NAMES utf8mb4;
+DROP TABLE cc;

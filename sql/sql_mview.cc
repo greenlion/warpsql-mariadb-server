@@ -1246,6 +1246,24 @@ bool indexable(const Field_vector &fields)
 }
 
 /** Makes the fields that CREATE TABLE ... SELECT would make */
+/**
+  Has the value of the expression the collation of the connection: HEX(a),
+  CONCAT(a, 'x') of numbers and the like? Not if a string column is in it, or
+  if it has a COLLATE clause.
+*/
+bool has_connection_collation(THD *thd, Item *item, const Field *field)
+{
+  return field->has_charset() &&
+         field->charset() == thd->variables.collation_connection &&
+         item->collation.derivation != DERIVATION_EXPLICIT &&
+         !visit_items(item, [](Item *part)
+           {
+             return part->type() == Item::FIELD_ITEM &&
+                    part->result_type() == STRING_RESULT &&
+                    ((Item_field*) part)->field->has_charset();
+           });
+}
+
 class Result_fields
 {
   THD *m_thd;
@@ -1259,12 +1277,23 @@ public:
     init_tmp_table_share(thd, &m_share, "", 0, "", "", true);
     m_table.in_use= thd;
   }
-  Field *make(Item *item)
+  /**
+    @param internal  for a column that only the maintenance reads. The rows of
+                     a view are computed in sessions with another collation
+                     than the one of the user (Internal_session, MVIEW_REFRESH)
+                     and are compared with this column: it has the collation
+                     of those sessions. The columns of the user keep the one
+                     of the expression.
+  */
+  Field *make(Item *item, bool internal= false)
   {
     Field *field= item->create_field_for_create_select(m_thd->mem_root,
                                                        &m_table);
     if (!field && !m_thd->is_error())
       my_error(ER_OUT_OF_RESOURCES, MYF(0));
+    if (field && internal && has_connection_collation(m_thd, item, field))
+      field->change_charset(DTCollation(&my_charset_utf8mb4_general_ci,
+                                        DERIVATION_IMPLICIT));
     return field;
   }
 };
@@ -1835,7 +1864,7 @@ private:
     case Item_sum::MAX_FUNC:
     {
       const bool is_min= sum->sum_func() == Item_sum::MIN_FUNC;
-      Field *field= m_result_fields->make(sum);
+      Field *field= m_result_fields->make(sum, true);
       if (!field)
         return NULL;
       return sql_item(column(state(is_min ? Mview_agg_state::MIN :
@@ -1876,7 +1905,7 @@ private:
       break;
     }
     /* Any other aggregate function: its value is stored and recomputed */
-    Field *field= m_result_fields->make(sum);
+    Field *field= m_result_fields->make(sum, true);
     if (!field)
       return NULL;
     return sql_item(column(state(Mview_agg_state::RECOMPUTE, arg_sql,
@@ -1904,7 +1933,7 @@ bool build_aggregate_view(THD *thd, SELECT_LEX *sl,
   for (size_t i= 0; i < group_items.size(); i++)
   {
     const std::string name= MVIEW_INTERNAL_PREFIX "g" + std::to_string(i);
-    Field *field= result_fields.make(group_items[i]);
+    Field *field= result_fields.make(group_items[i], true);
     if (!field)
       return true;
     def->group_exprs.push_back(print_item(group_items[i]));

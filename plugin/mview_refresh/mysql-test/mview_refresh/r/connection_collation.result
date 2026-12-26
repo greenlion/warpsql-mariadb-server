@@ -1,0 +1,77 @@
+call mtr.add_suppression("MVIEW_REFRESH");
+#
+# Views of expressions that have the collation of the connection
+#
+CREATE TABLE cc (id INT PRIMARY KEY, a INT, s VARCHAR(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci) ENGINE=InnoDB;
+SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci;
+INSERT INTO cc VALUES (1, 1, 'a'), (2, 2, 'A'), (3, 3, 'b');
+CREATE MATERIALIZED VIEW v1 ENGINE=InnoDB AS SELECT HEX(id DIV 2) AS s, COUNT(*) AS c, MAX(a) AS m FROM cc GROUP BY HEX(id DIV 2);
+CREATE MATERIALIZED VIEW v2 ENGINE=InnoDB AS SELECT CONCAT(id DIV 2, 'x') AS s, COUNT(*) AS c, MAX(CONCAT(a, 'y')) AS m FROM cc GROUP BY CONCAT(id DIV 2, 'x');
+CREATE MATERIALIZED VIEW v3 ENGINE=InnoDB AS SELECT s, COUNT(*) AS c, MIN(HEX(a)) AS m FROM cc GROUP BY s;
+SELECT table_name, column_name, column_type, collation_name FROM information_schema.columns WHERE table_name IN ('v1', 'v2', 'v3') AND collation_name IS NOT NULL ORDER BY 1, 2;
+table_name	column_name	column_type	collation_name
+v1	mv$g0	varchar(16)	utf8mb4_general_ci
+v1	s	varchar(16)	utf8mb4_unicode_ci
+v2	m	varchar(12)	utf8mb4_unicode_ci
+v2	mv$g0	varchar(11)	utf8mb4_general_ci
+v2	mv$s0	varchar(12)	utf8mb4_general_ci
+v2	s	varchar(11)	utf8mb4_unicode_ci
+v3	m	varchar(16)	utf8mb4_unicode_ci
+v3	mv$g0	varchar(10)	utf8mb4_unicode_ci
+v3	mv$s0	varchar(16)	utf8mb4_general_ci
+v3	s	varchar(10)	utf8mb4_unicode_ci
+INSERT INTO cc VALUES (4, 9, 'B'), (5, 1, 'c');
+v1: 3 rows, 0 missing, 0 extra
+v2: 3 rows, 0 missing, 0 extra
+v3: 3 rows, 0 missing, 0 extra
+UPDATE cc SET a = a + 1 WHERE id < 3;
+v1: 3 rows, 0 missing, 0 extra
+v2: 3 rows, 0 missing, 0 extra
+v3: 3 rows, 0 missing, 0 extra
+DELETE FROM cc WHERE id > 3;
+v1: 2 rows, 0 missing, 0 extra
+v2: 2 rows, 0 missing, 0 extra
+v3: 2 rows, 0 missing, 0 extra
+SELECT c, m FROM v3 ORDER BY c, m;
+c	m
+1	3
+2	2
+DROP MATERIALIZED VIEW v1, v2, v3;
+DELETE FROM cc;
+SET NAMES latin1;
+INSERT INTO cc VALUES (1, 1, 'a'), (2, 2, 'A'), (3, 3, 'b');
+CREATE MATERIALIZED VIEW v1 ENGINE=InnoDB AS SELECT HEX(id DIV 2) AS s, COUNT(*) AS c, MAX(a) AS m FROM cc GROUP BY HEX(id DIV 2);
+CREATE MATERIALIZED VIEW v2 ENGINE=InnoDB AS SELECT CONCAT(id DIV 2, 'x') AS s, COUNT(*) AS c, MAX(CONCAT(a, 'y')) AS m FROM cc GROUP BY CONCAT(id DIV 2, 'x');
+CREATE MATERIALIZED VIEW v3 ENGINE=InnoDB AS SELECT s, COUNT(*) AS c, MIN(HEX(a)) AS m FROM cc GROUP BY s;
+SELECT table_name, column_name, column_type, collation_name FROM information_schema.columns WHERE table_name IN ('v1', 'v2', 'v3') AND collation_name IS NOT NULL ORDER BY 1, 2;
+table_name	column_name	column_type	collation_name
+v1	mv$g0	varchar(16)	utf8mb4_general_ci
+v1	s	varchar(16)	latin1_swedish_ci
+v2	m	varchar(12)	latin1_swedish_ci
+v2	mv$g0	varchar(11)	utf8mb4_general_ci
+v2	mv$s0	varchar(12)	utf8mb4_general_ci
+v2	s	varchar(11)	latin1_swedish_ci
+v3	m	varchar(16)	latin1_swedish_ci
+v3	mv$g0	varchar(10)	utf8mb4_unicode_ci
+v3	mv$s0	varchar(16)	utf8mb4_general_ci
+v3	s	varchar(10)	utf8mb4_unicode_ci
+INSERT INTO cc VALUES (4, 9, 'B'), (5, 1, 'c');
+v1: 3 rows, 0 missing, 0 extra
+v2: 3 rows, 0 missing, 0 extra
+v3: 3 rows, 0 missing, 0 extra
+UPDATE cc SET a = a + 1 WHERE id < 3;
+v1: 3 rows, 0 missing, 0 extra
+v2: 3 rows, 0 missing, 0 extra
+v3: 3 rows, 0 missing, 0 extra
+DELETE FROM cc WHERE id > 3;
+v1: 2 rows, 0 missing, 0 extra
+v2: 2 rows, 0 missing, 0 extra
+v3: 2 rows, 0 missing, 0 extra
+SELECT c, m FROM v3 ORDER BY c, m;
+c	m
+1	3
+2	2
+DROP MATERIALIZED VIEW v1, v2, v3;
+DELETE FROM cc;
+SET NAMES utf8mb4;
+DROP TABLE cc;

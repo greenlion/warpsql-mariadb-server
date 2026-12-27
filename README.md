@@ -357,8 +357,11 @@ changed at run time):
 * `mariadb-binlog` knows the statements. `--skip-materialized-views` leaves them
   out, for servers without materialized views. With `--disable-log-bin`, the
   output ends with a `REFRESH` of the `SYNCHRONOUS` views that it creates.
-* `mariadb-dump` does not know materialized views yet and dumps them as plain
-  tables. Save their definitions with `SHOW CREATE MATERIALIZED VIEW`.
+* `mariadb-dump` writes materialized views as `CREATE MATERIALIZED VIEW`, after
+  all tables and all other views, without their rows: they are filled again when
+  the dump is restored. `mariadb-import --dir` creates them when the tables are
+  loaded. Such a dump needs a server with materialized views. `--ignore-table`
+  leaves a view out, `--no-create-info` and `--xml` all of them.
 * MariaDB servers without this feature cannot open the tables of materialized
   views. Drop the views before moving a data directory to such a server.
 

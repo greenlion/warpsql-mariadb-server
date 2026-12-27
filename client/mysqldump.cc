@@ -47,12 +47,21 @@
 */
 #define FIRST_SEQUENCE_VERSION 100300
 
+/**
+  First version that has materialized views.
+*/
+#define FIRST_MVIEW_VERSION 130300
+
 #include <my_global.h>
 #include <my_sys.h>
 #include <m_string.h>
 #include <m_ctype.h>
 #include <hash.h>
 #include <stdarg.h>
+#include <algorithm>
+#include <set>
+#include <string>
+#include <vector>
 
 #include "client_priv.h"
 #include "mysql.h"
@@ -673,6 +682,11 @@ char check_if_ignore_table(const char *table_name, char *table_type);
 static char *primary_key_fields(const char *table_name);
 static my_bool get_view_structure(char *table, char* db);
 static my_bool dump_all_views_in_db(char *database);
+static bool load_mviews(const char *db);
+static bool is_mview_table(const char *db, const char *table);
+static bool dump_mview_placeholders(const char *db, char **tables, size_t count);
+static bool dump_mviews(char *db, char **tables, size_t count);
+static bool dump_mviews_of_databases();
 static int dump_all_tablespaces();
 static int dump_tablespaces_for_tables(char *db, char **table_names, int tables);
 static int dump_tablespaces_for_databases(char** databases);
@@ -5369,6 +5383,8 @@ static int dump_all_databases()
     }
     mysql_free_result(tableres);
   }
+  if (dump_mviews_of_databases())
+    result=1;
   return result;
 }
 /* dump_all_databases */
@@ -5393,6 +5409,8 @@ static int dump_databases(char **db_names)
         result=1;
     }
   }
+  if (!result && dump_mviews_of_databases())
+    result=1;
   DBUG_RETURN(result);
 } /* dump_databases */
 
@@ -5582,6 +5600,8 @@ static int dump_all_tables_in_db(char *database)
     DBUG_RETURN(1);
   if (opt_xml)
     print_xml_tag(md_result_file, "", "\n", "database", "name=", database, NullS);
+  if (load_mviews(database) || dump_mview_placeholders(database, NULL, 0))
+    DBUG_RETURN(1);
 
   if (using_mysql_db)
     dump_first_mysql_tables(database);
@@ -5593,7 +5613,8 @@ static int dump_all_tables_in_db(char *database)
     for (numrows= 0 ; (table= getTableName(1, DUMP_TABLE_ALL)) ; )
     {
       char *end= strnmov(afterdot, table, NAME_LEN);
-      if (include_table((uchar*) hash_key,end - hash_key))
+      if (include_table((uchar*) hash_key,end - hash_key) &&
+          !is_mview_table(database, table))
       {
         numrows++;
         dynstr_append_checked(&query, quote_name(table, table_buff, 1));
@@ -5639,6 +5660,9 @@ static int dump_all_tables_in_db(char *database)
   while ((table= getTableName(0, DUMP_TABLE_TABLE)))
   {
     char *end= strnmov(afterdot, table, NAME_LEN);
+    /* Materialized views are dumped after everything else, without rows */
+    if (is_mview_table(database, table))
+      continue;
     if (include_table((uchar*) hash_key, end - hash_key))
     {
       dump_table(table, database, (uchar*) hash_key, end - hash_key);
@@ -5766,7 +5790,8 @@ static my_bool dump_all_views_in_db(char *database)
     for (numrows= 0 ; (table= getTableName(1, DUMP_TABLE_TABLE)); )
     {
       char *end= strnmov(afterdot, table, NAME_LEN);
-      if (include_table((uchar*) hash_key,end - hash_key))
+      if (include_table((uchar*) hash_key,end - hash_key) &&
+          !is_mview_table(database, table))
       {
         numrows++;
         dynstr_append_checked(&query, quote_name(table, table_buff, 1));
@@ -5789,7 +5814,8 @@ static my_bool dump_all_views_in_db(char *database)
   while ((table= getTableName(0, DUMP_TABLE_TABLE)))
   {
     char *end= strnmov(afterdot, table, NAME_LEN);
-    if (include_table((uchar*) hash_key, end - hash_key))
+    if (include_table((uchar*) hash_key, end - hash_key) &&
+        !is_mview_table(database, table))
       get_view_structure(table, database);
   }
   if (opt_xml)
@@ -5920,6 +5946,7 @@ static int dump_selected_tables(char *db, char **table_names, int tables)
   char table_buff[NAME_LEN*2+3], table_type[NAME_LEN];
   DYNAMIC_STRING lock_tables_query;
   char **dump_tables, **pos, **end;
+  uint num_locked= 0;
   int lower_case_table_names;
   DBUG_ENTER("dump_selected_tables");
 
@@ -5928,6 +5955,8 @@ static int dump_selected_tables(char *db, char **table_names, int tables)
 
   if (opt_dir)
     ensure_out_dir_exists(db);
+  if (load_mviews(db))
+    DBUG_RETURN(1);
 
   init_alloc_root(PSI_NOT_INSTRUMENTED, &glob_root, 8192, 0, MYF(0));
   if (!(dump_tables= pos= (char**) alloc_root(&glob_root,
@@ -5945,8 +5974,9 @@ static int dump_selected_tables(char *db, char **table_names, int tables)
                                      &glob_root)))
     {
       /* Add found table name to lock_tables_query */
-      if (lock_tables)
+      if (lock_tables && !is_mview_table(db, *pos))
       {
+        num_locked++;
         dynstr_append_checked(&lock_tables_query, quote_name(*pos, table_buff, 1));
         dynstr_append_checked(&lock_tables_query, " READ LOCAL,");
       }
@@ -5966,7 +5996,7 @@ static int dump_selected_tables(char *db, char **table_names, int tables)
   end= pos;
 
   /* Can't LOCK TABLES in I_S / P_S, so don't try. */
-  if (lock_tables && !is_IS_or_PS(db))
+  if (lock_tables && (num_locked || pos == dump_tables) && !is_IS_or_PS(db))
   {
     if (mysql_real_query(mysql, lock_tables_query.str,
                          (ulong)lock_tables_query.length-1))
@@ -5995,7 +6025,11 @@ static int dump_selected_tables(char *db, char **table_names, int tables)
   }
   if (opt_xml)
     print_xml_tag(md_result_file, "", "\n", "database", "name=", db, NullS);
-
+  if (dump_mview_placeholders(db, dump_tables, end - dump_tables))
+  {
+    free_root(&glob_root, MYF(0));
+    DBUG_RETURN(1);
+  }
 
   /* obtain dump of routines (procs/functions) */
   if (opt_routines)
@@ -6027,7 +6061,8 @@ static int dump_selected_tables(char *db, char **table_names, int tables)
   /* Dump each selected table */
   for (pos= dump_tables; pos < end; pos++)
   {
-    if (check_if_ignore_table(*pos, table_type) & IGNORE_SEQUENCE_TABLE)
+    if (is_mview_table(db, *pos) ||
+        check_if_ignore_table(*pos, table_type) & IGNORE_SEQUENCE_TABLE)
       continue;
     DBUG_PRINT("info",("Dumping table %s", *pos));
     dump_table(*pos, db, NULL, 0);
@@ -6079,14 +6114,14 @@ static int dump_selected_tables(char *db, char **table_names, int tables)
   if (seen_views)
   {
     for (pos= dump_tables; pos < end; pos++)
-      get_view_structure(*pos, db);
+      if (!is_mview_table(db, *pos))
+        get_view_structure(*pos, db);
   }
   if (opt_events)
   {
     DBUG_PRINT("info", ("Dumping events for database %s", db));
     dump_events_for_db(db);
   }
-  free_root(&glob_root, MYF(0));
   if (opt_xml)
   {
     fputs("</database>\n", md_result_file);
@@ -6094,6 +6129,14 @@ static int dump_selected_tables(char *db, char **table_names, int tables)
   }
   if (lock_tables)
     (void) mysql_query_with_error_report(mysql, 0, "UNLOCK TABLES");
+  /* The materialized views are not in LOCK TABLES */
+  const bool mview_error= dump_mviews(db, dump_tables, end - dump_tables);
+  free_root(&glob_root, MYF(0));
+  if (mview_error)
+  {
+    maybe_exit(EX_MYSQLERR);
+    DBUG_RETURN(1);
+  }
   DBUG_RETURN(0);
 } /* dump_selected_tables */
 
@@ -6902,6 +6945,289 @@ static my_bool get_view_structure(char *table, char* db)
   }
   DBUG_RETURN(0);
 }
+
+/*
+  Materialized views.
+
+  The server stores a materialized view in tables: the view itself, the
+  position of an aggregate view in the binary log ("<view>$mv_state"), and a
+  view for each common table expression or derived table ("<view>$mv_d<n>").
+  SHOW TABLES has all of them as base tables. None of them is dumped: the dump
+  has CREATE MATERIALIZED VIEW, which fills the view, after all tables and all
+  other views of all databases. Until then an ordinary view with the same
+  columns has the name, so that other views can read it.
+*/
+
+struct Mviews
+{
+  std::string db;
+  std::vector<std::string> views;       /* the views of the user, in order */
+  std::set<std::string> tables;         /* the views and their other tables */
+};
+
+static std::vector<Mviews> mviews;
+
+/* ER_MVIEW_NOT_A_MVIEW of the server, which the client library does not have */
+#define MVIEW_NOT_A_MVIEW_ERROR 4288
+#define MVIEW_COLUMN_PREFIX "mv$"
+#define MVIEW_STATE_TABLE_SUFFIX "$mv_state"
+#define MVIEW_HIDDEN_SUFFIX "$mv_d"
+
+/** Is it the view of a common table expression of one of the views? */
+static bool is_hidden_mview(const std::string &name,
+                            const std::vector<std::string> &names)
+{
+  const size_t pos= name.rfind(MVIEW_HIDDEN_SUFFIX);
+  const size_t number= pos + sizeof(MVIEW_HIDDEN_SUFFIX) - 1;
+  return pos != std::string::npos && number < name.size() &&
+         name.find_first_not_of("0123456789", number) == std::string::npos &&
+         std::find(names.begin(), names.end(), name.substr(0, pos)) !=
+         names.end();
+}
+
+
+/**
+  Find the materialized views of a database, which is the current one.
+
+  @retval true  error, which has been reported
+*/
+static bool load_mviews(const char *db)
+{
+  char db_buff[NAME_LEN*2+3], name_buff[NAME_LEN*2+3], query[QUERY_LENGTH];
+  MYSQL_RES *res;
+  MYSQL_ROW row;
+
+  if (mysql_get_server_version(mysql) < FIRST_MVIEW_VERSION)
+    return false;
+  /* Every materialized view has a column with this prefix */
+  my_snprintf(query, sizeof(query),
+              "SELECT DISTINCT table_name FROM information_schema.columns "
+              "WHERE table_schema = %s AND column_name LIKE '"
+              MVIEW_COLUMN_PREFIX "%%' ORDER BY table_name",
+              quote_for_equal(db, db_buff));
+  if (mysql_query_with_error_report(mysql, &res, query))
+    return true;
+  std::vector<std::string> candidates, names;
+  while ((row= mysql_fetch_row(res)))
+    candidates.push_back(row[0]);
+  mysql_free_result(res);
+
+  Mviews found;
+  found.db= db;
+  for (const std::string &name : candidates)
+  {
+    my_snprintf(query, sizeof(query), "SHOW CREATE MATERIALIZED VIEW %s",
+                quote_name(name.c_str(), name_buff, 1));
+    if (mysql_query(mysql, query))
+    {
+      const uint error= mysql_errno(mysql);
+      /* A table, or a server without materialized views */
+      if (error == MVIEW_NOT_A_MVIEW_ERROR || error == ER_PARSE_ERROR ||
+          error == ER_NO_SUCH_TABLE)
+        continue;
+      DB_error(mysql, "when looking for materialized views");
+      return true;
+    }
+    if ((res= mysql_store_result(mysql)))
+      mysql_free_result(res);
+    names.push_back(name);
+    found.tables.insert(name);
+    found.tables.insert(name + MVIEW_STATE_TABLE_SUFFIX);
+  }
+  for (const std::string &name : names)
+    if (!is_hidden_mview(name, names))
+      found.views.push_back(name);
+  if (!names.empty())
+    mviews.push_back(std::move(found));
+  return false;
+}
+
+
+static const Mviews *find_mviews(const char *db)
+{
+  for (const Mviews &m : mviews)
+    if (m.db == db)
+      return &m;
+  return NULL;
+}
+
+
+/** Is it a materialized view, or an internal table of one? */
+static bool is_mview_table(const char *db, const char *table)
+{
+  const Mviews *m= find_mviews(db);
+  return m && m->tables.count(table);
+}
+
+
+/**
+  The materialized views of a database to dump.
+
+  @param tables  the tables that the user has named, NULL: all of them
+*/
+static std::vector<std::string> mviews_to_dump(const char *db, char **tables,
+                                               size_t count)
+{
+  std::vector<std::string> names;
+  const Mviews *m= find_mviews(db);
+  if (!m || opt_no_create_info || opt_xml)
+    return names;
+  for (const std::string &name : m->views)
+  {
+    if (tables)
+    {
+      if (std::find(tables, tables + count, name) == tables + count)
+        continue;
+    }
+    else
+    {
+      const std::string key= m->db + "." + name;
+      if (!include_table((const uchar*) key.data(), key.size()))
+        continue;
+    }
+    names.push_back(name);
+  }
+  return names;
+}
+
+
+/**
+  Drop the materialized views, before their tables are dropped and loaded, and
+  make views with their names and columns.
+*/
+static bool dump_mview_placeholders(const char *db, char **tables,
+                                    size_t count)
+{
+  char name_buff[NAME_LEN*2+3], quoted_buff[NAME_LEN*2+3], query[QUERY_LENGTH];
+  MYSQL_RES *res;
+  MYSQL_ROW row;
+
+  /* Every view has a file of its own */
+  if (multi_file_output)
+    return false;
+
+  for (const std::string &name : mviews_to_dump(db, tables, count))
+  {
+    const char *quoted= quote_name(name.c_str(), quoted_buff, 1);
+    my_snprintf(query, sizeof(query), "SHOW FIELDS FROM %s", quoted);
+    if (switch_character_set_results(mysql, "binary") ||
+        mysql_query_with_error_report(mysql, &res, query) ||
+        switch_character_set_results(mysql, default_charset))
+      return true;
+
+    print_comment(md_result_file, 0,
+                  "\n--\n-- Temporary table structure for materialized view "
+                  "%s\n--\n\n", fix_for_comment(quoted));
+    if (opt_drop)
+      fprintf(md_result_file,
+              "DROP MATERIALIZED VIEW IF EXISTS %s;\n"
+              "DROP VIEW IF EXISTS %s;\n", quoted, quoted);
+    fprintf(md_result_file,
+            "SET @saved_cs_client     = @@character_set_client;\n"
+            "SET character_set_client = utf8mb4;\n"
+            "CREATE VIEW %s AS SELECT\n", quoted);
+    const char *separator= "";
+    while ((row= mysql_fetch_row(res)))
+    {
+      /* The internal columns are INVISIBLE, and the prefix is reserved */
+      if (!strncasecmp(row[SHOW_FIELDNAME],
+                       STRING_WITH_LEN(MVIEW_COLUMN_PREFIX)))
+        continue;
+      fprintf(md_result_file, "%s 1 AS %s", separator,
+              quote_name(row[SHOW_FIELDNAME], name_buff, 0));
+      separator= ",\n";
+    }
+    fprintf(md_result_file,
+            ";\n"
+            "SET character_set_client = @saved_cs_client;\n");
+    check_io(md_result_file);
+    mysql_free_result(res);
+  }
+  return false;
+}
+
+
+/** Dump CREATE MATERIALIZED VIEW of the views of the current database */
+static bool dump_mviews(char *db, char **tables, size_t count)
+{
+  char quoted_buff[NAME_LEN*2+3], query[QUERY_LENGTH];
+  MYSQL_RES *res;
+  MYSQL_ROW row;
+
+  for (const std::string &name : mviews_to_dump(db, tables, count))
+  {
+    const char *quoted= quote_name(name.c_str(), quoted_buff, 1);
+    verbose_msg("-- Retrieving structure of materialized view %s...\n",
+                name.c_str());
+    my_snprintf(query, sizeof(query), "SHOW CREATE MATERIALIZED VIEW %s",
+                quoted);
+    if (switch_character_set_results(mysql, "binary") ||
+        mysql_query_with_error_report(mysql, &res, query) ||
+        switch_character_set_results(mysql, default_charset))
+      return true;
+    if (!(row= mysql_fetch_row(res)))
+    {
+      DB_error(mysql, "when reading the definition of a materialized view");
+      mysql_free_result(res);
+      return true;
+    }
+
+    FILE *sql_file= md_result_file;
+    if (multi_file_output)
+    {
+      if (!(sql_file= open_sql_file_for_table(db, name.c_str(), O_WRONLY)))
+      {
+        mysql_free_result(res);
+        return true;
+      }
+      write_header(sql_file, db);
+    }
+
+    print_comment(sql_file, 0,
+                  "\n--\n-- Structure and contents of materialized view %s\n"
+                  "--\n\n", fix_for_comment(quoted));
+    if (!multi_file_output)
+      fprintf(sql_file, "DROP VIEW IF EXISTS %s;\n", quoted);
+    else if (opt_drop)
+      fprintf(sql_file, "DROP MATERIALIZED VIEW IF EXISTS %s;\n", quoted);
+    /* The server prints the statement in this character set */
+    fprintf(sql_file,
+            "SET @saved_cs_client          = @@character_set_client;\n"
+            "SET @saved_col_connection     = @@collation_connection;\n"
+            "SET character_set_client      = utf8mb4;\n"
+            "SET collation_connection      = utf8mb4_general_ci;\n"
+            "%s;\n"
+            "SET character_set_client      = @saved_cs_client;\n"
+            "SET collation_connection      = @saved_col_connection;\n",
+            row[1]);
+    check_io(sql_file);
+    mysql_free_result(res);
+
+    if (sql_file != md_result_file)
+    {
+      fputs("\n", sql_file);
+      write_footer(sql_file);
+      my_fclose(sql_file, MYF(MY_WME));
+    }
+  }
+  return false;
+}
+
+
+/** Dump the materialized views of all databases that were dumped */
+static bool dump_mviews_of_databases()
+{
+  for (Mviews &m : mviews)
+  {
+    if (mviews_to_dump(m.db.c_str(), NULL, 0).empty())
+      continue;
+    if (init_dumping(&m.db[0], init_dumping_views) ||
+        dump_mviews(&m.db[0], NULL, 0))
+      return true;
+  }
+  return false;
+}
+
 
 /*
   The following functions are wrappers for the dynamic string functions

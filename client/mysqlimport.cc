@@ -114,6 +114,7 @@ struct table_load_params
   std::string tablename; /* name of the table */
   bool tz_utc= false;    /* true if the script sets the timezone to UTC */
   bool is_view= false;   /* true if the script is for a VIEW */
+  bool is_mview= false;  /* true if the script is for a MATERIALIZED VIEW */
   std::vector<std::string> triggers; /* CREATE TRIGGER statements */
   ulonglong size= 0;     /* size of the data file */
   std::string sql_text;  /* content of the SQL file, without triggers */
@@ -128,6 +129,8 @@ struct table_load_params
         ddl_info(sql_text)
   {
     is_view= ddl_info.table_name.empty();
+    is_mview= is_view &&
+              sql_text.find("\nCREATE MATERIALIZED VIEW ") != std::string::npos;
     /* Convert dbname from FS safe encoding if needed. */
     char decoded_name[FN_REFLEN];
     uint len= decode_fs_safe_name(db, decoded_name, sizeof(decoded_name));
@@ -1265,6 +1268,9 @@ static void scan_backup_dir(const char *dir,
                  return false;
                if (!a.is_view && b.is_view)
                  return true;
+               /* An ordinary view can read a materialized view */
+               if (a.is_mview != b.is_mview)
+                 return a.is_mview;
                /* Sort by size descending */
               if (a.size > b.size)
                   return true;
@@ -1336,8 +1342,17 @@ int main(int argc, char **argv)
     free_defaults(argv_to_free);
     return 1;
   }
+  /*
+    CREATE MATERIALIZED VIEW fills the view: it has to wait for the rows of
+    the tables, and the other views, which may read it, have to wait for it.
+  */
+  const bool has_mviews=
+    std::any_of(files_to_load.begin(), files_to_load.end(),
+                [](const table_load_params &f) { return f.is_mview; });
   for (auto &f : files_to_load)
   {
+    if (has_mviews && f.is_view)
+      continue;
     if (f.create_table_or_view(mysql))
       set_exitcode(1);
   }
@@ -1370,6 +1385,22 @@ int main(int argc, char **argv)
     {
       if ((error= f.load_data(mysql)))
         set_exitcode(error);
+    }
+  }
+  if (has_mviews)
+  {
+    /* The connection was idle while other threads loaded the tables */
+    mysql_close(mysql);
+    if (!(mysql= db_connect(current_host, current_db, current_user,
+                            opt_password)))
+    {
+      free_defaults(argv_to_free);
+      return 1;
+    }
+    for (auto &f : files_to_load)
+    {
+      if (f.is_view && f.create_table_or_view(mysql))
+        set_exitcode(1);
     }
   }
   mysql_close(mysql);

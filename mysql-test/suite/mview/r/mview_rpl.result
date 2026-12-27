@@ -33,7 +33,7 @@ c	m
 3	30
 SHOW CREATE MATERIALIZED VIEW mv_a;
 Materialized View	Create Materialized View
-mv_a	CREATE MATERIALIZED VIEW `mv_a` (`g`, `s`, `c`) ENGINE=InnoDB REFRESH MANUAL AS select `test`.`t1`.`g` AS `g`,sum(`test`.`t1`.`v`) AS `s`,count(0) AS `c` from `test`.`t1` group by `test`.`t1`.`g`
+mv_a	CREATE MATERIALIZED VIEW `mv_a` (`g`, `s`, `c`) ENGINE=InnoDB REFRESH MANUAL AS select `t1`.`g` AS `g`,sum(`t1`.`v`) AS `s`,count(0) AS `c` from `t1` group by `t1`.`g`
 DELETE FROM mv_j;
 ERROR HY000: Table 'test.mv_j' is the storage of a materialized view and cannot be modified directly
 connection master;
@@ -62,7 +62,7 @@ c	m
 4	40
 SHOW CREATE MATERIALIZED VIEW mv_w;
 Materialized View	Create Materialized View
-mv_w	CREATE MATERIALIZED VIEW `mv_w` (`id`, `v`) ENGINE=Aria REFRESH SYNCHRONOUS AS select `test`.`t1`.`id` AS `id`,`test`.`t1`.`v` AS `v` from `test`.`t1`
+mv_w	CREATE MATERIALIZED VIEW `mv_w` (`id`, `v`) ENGINE=Aria REFRESH SYNCHRONOUS AS select `t1`.`id` AS `id`,`t1`.`v` AS `v` from `t1`
 SHOW TABLES;
 Tables_in_test
 mv_a

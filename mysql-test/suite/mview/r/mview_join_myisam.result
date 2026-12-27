@@ -172,12 +172,12 @@ cid	uname	oid	dbl	sku	qty
 # SHOW CREATE VIEW gives a statement that makes the same view
 SHOW CREATE MATERIALIZED VIEW mv_self;
 Materialized View	Create Materialized View
-mv_self	CREATE MATERIALIZED VIEW `mv_self` (`first_id`, `second_id`, `region`) ENGINE=ENGINE REFRESH MANUAL AS select `a`.`id` AS `first_id`,`b`.`id` AS `second_id`,`a`.`region` AS `region` from (`test`.`cust` `a` join `test`.`cust` `b` on(`a`.`region` = `b`.`region` and `a`.`id` < `b`.`id`))
+mv_self	CREATE MATERIALIZED VIEW `mv_self` (`first_id`, `second_id`, `region`) ENGINE=ENGINE REFRESH MANUAL AS select `a`.`id` AS `first_id`,`b`.`id` AS `second_id`,`a`.`region` AS `region` from (`cust` `a` join `cust` `b` on(`a`.`region` = `b`.`region` and `a`.`id` < `b`.`id`))
 DROP MATERIALIZED VIEW mv_left;
 # mv_left: 5 rows, 0 differ from the defining SELECT
 SHOW CREATE MATERIALIZED VIEW mv_left;
 Materialized View	Create Materialized View
-mv_left	CREATE MATERIALIZED VIEW `mv_left` (`cid`, `uname`, `oid`, `dbl`, `sku`, `qty`) ENGINE=ENGINE REFRESH MANUAL AS select `c`.`id` AS `cid`,ucase(`c`.`name`) AS `uname`,`o`.`id` AS `oid`,`o`.`amount` * 2 AS `dbl`,`i`.`sku` AS `sku`,coalesce(`i`.`qty`,0) AS `qty` from ((`test`.`cust` `c` left join `test`.`ord` `o` on(`o`.`cust_id` = `c`.`id`)) left join `test`.`item` `i` on(`i`.`ord_id` = `o`.`id`)) where `c`.`region` in ('eu','us')
+mv_left	CREATE MATERIALIZED VIEW `mv_left` (`cid`, `uname`, `oid`, `dbl`, `sku`, `qty`) ENGINE=ENGINE REFRESH MANUAL AS select `c`.`id` AS `cid`,ucase(`c`.`name`) AS `uname`,`o`.`id` AS `oid`,`o`.`amount` * 2 AS `dbl`,`i`.`sku` AS `sku`,coalesce(`i`.`qty`,0) AS `qty` from ((`cust` `c` left join `ord` `o` on(`o`.`cust_id` = `c`.`id`)) left join `item` `i` on(`i`.`ord_id` = `o`.`id`)) where `c`.`region` in ('eu','us')
 DROP MATERIALIZED VIEW mv_inner, mv_left, mv_right, mv_self;
 SHOW TABLES;
 Tables_in_test

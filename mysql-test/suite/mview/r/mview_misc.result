@@ -39,7 +39,7 @@ id	a`b
 2	it's\x
 SHOW CREATE MATERIALIZED VIEW mv_q;
 Materialized View	Create Materialized View
-mv_q	CREATE MATERIALIZED VIEW `mv_q` (`id`, `a``b`) ENGINE=InnoDB REFRESH MANUAL AS select `test`.`q`.`id` AS `id`,concat(`test`.`q`.`we``ird "col`,'\\x') AS `a``b` from `test`.`q` where `test`.`q`.`id` <> 3
+mv_q	CREATE MATERIALIZED VIEW `mv_q` (`id`, `a``b`) ENGINE=InnoDB REFRESH MANUAL AS select `q`.`id` AS `id`,concat(`q`.`we``ird "col`,'\\x') AS `a``b` from `q` where `q`.`id` <> 3
 SELECT @@sql_mode;
 @@sql_mode
 PIPES_AS_CONCAT,ANSI_QUOTES,NO_BACKSLASH_ESCAPES

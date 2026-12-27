@@ -29,7 +29,7 @@ Warning	4292	REFRESH SYNCHRONOUS is recorded, but this server does not maintain 
 # The default is the default engine and REFRESH SYNCHRONOUS
 SHOW CREATE MATERIALIZED VIEW mv1;
 Materialized View	Create Materialized View
-mv1	CREATE MATERIALIZED VIEW `mv1` (`id`, `a`) ENGINE=MyISAM REFRESH SYNCHRONOUS AS select `test`.`t1`.`id` AS `id`,`test`.`t1`.`a` AS `a` from `test`.`t1`
+mv1	CREATE MATERIALIZED VIEW `mv1` (`id`, `a`) ENGINE=MyISAM REFRESH SYNCHRONOUS AS select `t1`.`id` AS `id`,`t1`.`a` AS `a` from `t1`
 CREATE MATERIALIZED VIEW IF NOT EXISTS mv1 AS SELECT id FROM t1;
 Warnings:
 Note	1050	Table 'mv1' already exists
@@ -46,13 +46,13 @@ Warning	4292	REFRESH SYNCHRONOUS is recorded, but this server does not maintain 
 CREATE MATERIALIZED VIEW mv4 REFRESH MANUAL AS SELECT id FROM t1;
 SHOW CREATE MATERIALIZED VIEW mv2;
 Materialized View	Create Materialized View
-mv2	CREATE MATERIALIZED VIEW `mv2` (`x`, `y`) ENGINE=InnoDB REFRESH MANUAL AS select `test`.`t1`.`id` AS `x`,`test`.`t1`.`name` AS `y` from `test`.`t1` where `test`.`t1`.`a` > 10
+mv2	CREATE MATERIALIZED VIEW `mv2` (`x`, `y`) ENGINE=InnoDB REFRESH MANUAL AS select `t1`.`id` AS `x`,`t1`.`name` AS `y` from `t1` where `t1`.`a` > 10
 SHOW CREATE MATERIALIZED VIEW mv3;
 Materialized View	Create Materialized View
-mv3	CREATE MATERIALIZED VIEW `mv3` (`id`, `b`) ENGINE=Aria REFRESH SYNCHRONOUS AS select `test`.`t1`.`id` AS `id`,`test`.`t2`.`b` AS `b` from (`test`.`t1` join `test`.`t2` on(`test`.`t2`.`t1_id` = `test`.`t1`.`id`))
+mv3	CREATE MATERIALIZED VIEW `mv3` (`id`, `b`) ENGINE=Aria REFRESH SYNCHRONOUS AS select `t1`.`id` AS `id`,`t2`.`b` AS `b` from (`t1` join `t2` on(`t2`.`t1_id` = `t1`.`id`))
 SHOW CREATE MATERIALIZED VIEW mv4;
 Materialized View	Create Materialized View
-mv4	CREATE MATERIALIZED VIEW `mv4` (`id`) ENGINE=MyISAM REFRESH MANUAL AS select `test`.`t1`.`id` AS `id` from `test`.`t1`
+mv4	CREATE MATERIALIZED VIEW `mv4` (`id`) ENGINE=MyISAM REFRESH MANUAL AS select `t1`.`id` AS `id` from `t1`
 SELECT * FROM mv2 ORDER BY x;
 x	y
 2	two
@@ -152,13 +152,13 @@ id	name
 ALTER MATERIALIZED VIEW mv1 REFRESH MANUAL;
 SHOW CREATE MATERIALIZED VIEW mv1;
 Materialized View	Create Materialized View
-mv1	CREATE MATERIALIZED VIEW `mv1` (`id`, `a`) ENGINE=MyISAM REFRESH MANUAL AS select `test`.`t1`.`id` AS `id`,`test`.`t1`.`a` AS `a` from `test`.`t1`
+mv1	CREATE MATERIALIZED VIEW `mv1` (`id`, `a`) ENGINE=MyISAM REFRESH MANUAL AS select `t1`.`id` AS `id`,`t1`.`a` AS `a` from `t1`
 ALTER MATERIALIZED VIEW test.mv1 REFRESH SYNCHRONOUS;
 Warnings:
 Warning	4292	REFRESH SYNCHRONOUS is recorded, but this server does not maintain materialized views now: the binary log is not enabled (--log-bin)
 SHOW CREATE MATERIALIZED VIEW mv1;
 Materialized View	Create Materialized View
-mv1	CREATE MATERIALIZED VIEW `mv1` (`id`, `a`) ENGINE=MyISAM REFRESH SYNCHRONOUS AS select `test`.`t1`.`id` AS `id`,`test`.`t1`.`a` AS `a` from `test`.`t1`
+mv1	CREATE MATERIALIZED VIEW `mv1` (`id`, `a`) ENGINE=MyISAM REFRESH SYNCHRONOUS AS select `t1`.`id` AS `id`,`t1`.`a` AS `a` from `t1`
 ALTER MATERIALIZED VIEW t1 REFRESH MANUAL;
 ERROR HY000: 'test.t1' is not a materialized view
 ALTER MATERIALIZED VIEW plain_v REFRESH MANUAL;
@@ -285,7 +285,7 @@ Note	1060	Column 2 of the materialized view is named 'id_3': its name is the nam
 Warning	4292	REFRESH SYNCHRONOUS is recorded, but this server does not maintain materialized views now: the binary log is not enabled (--log-bin)
 SHOW CREATE MATERIALIZED VIEW mv7;
 Materialized View	Create Materialized View
-mv7	CREATE MATERIALIZED VIEW `mv7` (`id`, `id_3`, `id_2`) ENGINE=MyISAM REFRESH SYNCHRONOUS AS select `test`.`t1`.`id` AS `id`,`test`.`t1`.`id` AS `id_3`,`test`.`t1`.`a` AS `id_2` from `test`.`t1`
+mv7	CREATE MATERIALIZED VIEW `mv7` (`id`, `id_3`, `id_2`) ENGINE=MyISAM REFRESH SYNCHRONOUS AS select `t1`.`id` AS `id`,`t1`.`id` AS `id_3`,`t1`.`a` AS `id_2` from `t1`
 DROP MATERIALIZED VIEW mv7;
 # Not the names of a list of columns
 CREATE MATERIALIZED VIEW mv7 (x, X) AS SELECT id, a FROM t1;
@@ -299,7 +299,7 @@ Warnings:
 Warning	4292	REFRESH SYNCHRONOUS is recorded, but this server does not maintain materialized views now: the binary log is not enabled (--log-bin)
 SHOW CREATE MATERIALIZED VIEW mv7;
 Materialized View	Create Materialized View
-mv7	CREATE MATERIALIZED VIEW `mv7` (`id`, `Name_exp_2`) ENGINE=MyISAM REFRESH SYNCHRONOUS AS select `test`.`t1`.`id` AS `id`,'' AS `Name_exp_2` from `test`.`t1`
+mv7	CREATE MATERIALIZED VIEW `mv7` (`id`, `Name_exp_2`) ENGINE=MyISAM REFRESH SYNCHRONOUS AS select `t1`.`id` AS `id`,'' AS `Name_exp_2` from `t1`
 DROP MATERIALIZED VIEW mv7;
 # A statement that fails while the view is filled leaves nothing
 SET sql_mode = '';
@@ -476,7 +476,7 @@ ALTER TABLE mv3 FORCE;
 REFRESH MATERIALIZED VIEW mv3;
 SHOW CREATE MATERIALIZED VIEW mv3;
 Materialized View	Create Materialized View
-mv3	CREATE MATERIALIZED VIEW `mv3` (`id`, `b`) ENGINE=Aria REFRESH SYNCHRONOUS AS select `test`.`t1`.`id` AS `id`,`test`.`t2`.`b` AS `b` from (`test`.`t1` join `test`.`t2` on(`test`.`t2`.`t1_id` = `test`.`t1`.`id`))
+mv3	CREATE MATERIALIZED VIEW `mv3` (`id`, `b`) ENGINE=Aria REFRESH SYNCHRONOUS AS select `t1`.`id` AS `id`,`t2`.`b` AS `b` from (`t1` join `t2` on(`t2`.`t1_id` = `t1`.`id`))
 SELECT * FROM mv3 ORDER BY id, b;
 id	b
 1	1.50
@@ -603,7 +603,7 @@ mv_j
 t
 SHOW CREATE MATERIALIZED VIEW mv_a;
 Materialized View	Create Materialized View
-mv_a	CREATE MATERIALIZED VIEW `mv_a` (`g`, `c`) ENGINE=Aria REFRESH SYNCHRONOUS AS select `mvdb`.`t`.`g` AS `g`,count(0) AS `c` from `mvdb`.`t` group by `mvdb`.`t`.`g`
+mv_a	CREATE MATERIALIZED VIEW `mv_a` (`g`, `c`) ENGINE=Aria REFRESH SYNCHRONOUS AS select `t`.`g` AS `g`,count(0) AS `c` from `t` group by `t`.`g`
 SHOW CREATE MATERIALIZED VIEW test.mv2;
 Materialized View	Create Materialized View
 mv2	CREATE MATERIALIZED VIEW `test`.`mv2` (`x`, `y`) ENGINE=InnoDB REFRESH MANUAL AS select `test`.`t1`.`id` AS `x`,`test`.`t1`.`name` AS `y` from `test`.`t1` where `test`.`t1`.`a` > 10

@@ -3090,6 +3090,88 @@ bool mview_check_table_change(THD *thd, const TABLE_SHARE *share)
 }
 
 
+/**
+  The definition of a view as it is read in the schema of the view: without
+  the name of that schema, as SHOW CREATE VIEW prints a view. mariadb-dump
+  writes this, and the dump can be loaded into another schema.
+
+  The definition is printed by the server: identifiers are in backquotes, with
+  up to three parts. Three parts, and two after FROM or JOIN, begin with a
+  schema; two parts elsewhere are a table and a column, and the table can have
+  an alias that is equal to the name of the schema. In a SELECT of a
+  materialized view no two tables have the same name (alias), so the names
+  without the schema are not ambiguous. Common table expressions are printed
+  as derived tables.
+*/
+static std::string without_schema(const std::string &sql,
+                                  const std::string &db)
+{
+  struct Chain                                  // `a`.`b`.`c`
+  {
+    size_t start, second;                       // second: of the second part
+    std::vector<std::string> parts;
+  };
+  std::vector<Chain> chains;
+  const std::string quoted_db= quote(db);
+  const size_t end= sql.size();
+  for (size_t pos= 0; pos < end; )
+  {
+    const char c= sql[pos];
+    if (c == '\'' || c == '"')
+    {
+      for (pos++; pos < end && sql[pos] != c; pos++)
+        if (sql[pos] == '\\')
+          pos++;
+      pos++;            // two quotes in a string: it goes on as the next one
+    }
+    else if (c == '`')
+    {
+      Chain chain{pos, 0, {}};
+      for (;;)
+      {
+        const size_t start= pos++;
+        while (pos < end && (sql[pos] != '`' ||
+                             (pos + 1 < end && sql[pos + 1] == '`')))
+          pos+= sql[pos] == '`' ? 2 : 1;
+        if (++pos > end)
+          return sql;
+        if (chain.parts.size() == 1)
+          chain.second= start;
+        chain.parts.push_back(sql.substr(start, pos - start));
+        if (pos + 1 >= end || sql[pos] != '.' || sql[pos + 1] != '`')
+          break;
+        pos++;
+      }
+      chains.push_back(std::move(chain));
+    }
+    else
+      pos++;
+  }
+
+  bool is_alias= false;
+  for (const Chain &chain : chains)
+    is_alias|= chain.parts.size() == 1 && chain.parts[0] == quoted_db;
+  auto after_from= [&](size_t pos)
+  {
+    while (pos > 0 && (sql[pos - 1] == '(' || sql[pos - 1] == ' '))
+      pos--;
+    return pos >= 4 && (!sql.compare(pos - 4, 4, "from") ||
+                        !sql.compare(pos - 4, 4, "join"));
+  };
+
+  std::string res;
+  size_t copied= 0;
+  for (const Chain &chain : chains)
+  {
+    if (chain.parts.size() == 1 || chain.parts[0] != quoted_db ||
+        (chain.parts.size() == 2 && is_alias && !after_from(chain.start)))
+      continue;
+    res.append(sql, copied, chain.start - copied);
+    copied= chain.second;
+  }
+  return res.append(sql, copied, std::string::npos);
+}
+
 bool mview_show_create(THD *thd, const TABLE_SHARE *share, String *buffer)
 {
   Mview_def def;
@@ -3100,8 +3182,9 @@ bool mview_show_create(THD *thd, const TABLE_SHARE *share, String *buffer)
              share->table_name.str, reason.c_str());
     return true;
   }
+  const bool in_schema= thd->db.str && def.db == thd->db.str;
   std::string sql= "CREATE MATERIALIZED VIEW ";
-  if (!thd->db.str || def.db != thd->db.str)
+  if (!in_schema)
     sql+= quote(def.db) + ".";
   sql+= quote(def.name) + " (";
   for (size_t i= 0; i < def.user_columns.size(); i++)
@@ -3109,7 +3192,8 @@ bool mview_show_create(THD *thd, const TABLE_SHARE *share, String *buffer)
   sql+= ") ENGINE=" + def.engine;
   sql+= def.refresh_mode == Mview_refresh_mode::SYNCHRONOUS ?
         " REFRESH SYNCHRONOUS" : " REFRESH MANUAL";
-  sql+= " AS " + def.definition;
+  sql+= " AS " +
+        (in_schema ? without_schema(def.definition, def.db) : def.definition);
   buffer->length(0);
   buffer->set_charset(&my_charset_utf8mb4_general_ci);
   return buffer->append(sql.data(), sql.size());

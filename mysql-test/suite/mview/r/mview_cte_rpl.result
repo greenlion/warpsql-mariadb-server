@@ -46,7 +46,7 @@ Warning	4292	REFRESH SYNCHRONOUS is recorded, but this server does not maintain 
 connection slave;
 SHOW CREATE MATERIALIZED VIEW mv;
 Materialized View	Create Materialized View
-mv	CREATE MATERIALIZED VIEW `mv` (`id`, `s`, `n`) ENGINE=InnoDB REFRESH SYNCHRONOUS AS select `test`.`t1`.`id` AS `id`,`q`.`s` AS `s`,`d`.`n` AS `n` from (`test`.`t1` join (select `test`.`t1`.`g` AS `g`,sum(`test`.`t1`.`v`) AS `s` from `test`.`t1` group by `test`.`t1`.`g`) `q` on(`q`.`g` = `test`.`t1`.`g`)) join (select count(0) AS `n` from (select `test`.`t1`.`g` AS `g`,sum(`test`.`t1`.`v`) AS `s` from `test`.`t1` group by `test`.`t1`.`g`) `q`) `d`
+mv	CREATE MATERIALIZED VIEW `mv` (`id`, `s`, `n`) ENGINE=InnoDB REFRESH SYNCHRONOUS AS select `t1`.`id` AS `id`,`q`.`s` AS `s`,`d`.`n` AS `n` from (`t1` join (select `t1`.`g` AS `g`,sum(`t1`.`v`) AS `s` from `t1` group by `t1`.`g`) `q` on(`q`.`g` = `t1`.`g`)) join (select count(0) AS `n` from (select `t1`.`g` AS `g`,sum(`t1`.`v`) AS `s` from `t1` group by `t1`.`g`) `q`) `d`
 same_position
 1
 connection master;

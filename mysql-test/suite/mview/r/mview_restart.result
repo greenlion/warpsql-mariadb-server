@@ -69,16 +69,16 @@ COUNT(*)	MIN(binlog_pos > 4)
 # The definitions
 SHOW CREATE MATERIALIZED VIEW mj_i;
 Materialized View	Create Materialized View
-mj_i	CREATE MATERIALIZED VIEW `mj_i` (`id`, `s`, `w`) ENGINE=InnoDB REFRESH MANUAL AS select `test`.`t1`.`id` AS `id`,`test`.`t1`.`s` AS `s`,`test`.`t2`.`w` AS `w` from (`test`.`t1` left join `test`.`t2` on(`test`.`t2`.`t1_id` = `test`.`t1`.`id`))
+mj_i	CREATE MATERIALIZED VIEW `mj_i` (`id`, `s`, `w`) ENGINE=InnoDB REFRESH MANUAL AS select `t1`.`id` AS `id`,`t1`.`s` AS `s`,`t2`.`w` AS `w` from (`t1` left join `t2` on(`t2`.`t1_id` = `t1`.`id`))
 SHOW CREATE MATERIALIZED VIEW mj_w;
 Materialized View	Create Materialized View
-mj_w	CREATE MATERIALIZED VIEW `mj_w` (`id`, `s`, `w`) ENGINE=Aria REFRESH SYNCHRONOUS AS select `test`.`t1`.`id` AS `id`,`test`.`t1`.`s` AS `s`,`test`.`t2`.`w` AS `w` from (`test`.`t1` left join `test`.`t2` on(`test`.`t2`.`t1_id` = `test`.`t1`.`id`))
+mj_w	CREATE MATERIALIZED VIEW `mj_w` (`id`, `s`, `w`) ENGINE=Aria REFRESH SYNCHRONOUS AS select `t1`.`id` AS `id`,`t1`.`s` AS `s`,`t2`.`w` AS `w` from (`t1` left join `t2` on(`t2`.`t1_id` = `t1`.`id`))
 SHOW CREATE MATERIALIZED VIEW ma_i;
 Materialized View	Create Materialized View
-ma_i	CREATE MATERIALIZED VIEW `ma_i` (`g`, `c`, `sv`, `av`, `ms`) ENGINE=InnoDB REFRESH MANUAL AS select `test`.`t1`.`g` AS `g`,count(0) AS `c`,sum(`test`.`t1`.`v`) AS `sv`,avg(`test`.`t1`.`v`) AS `av`,max(`test`.`t1`.`s`) AS `ms` from `test`.`t1` group by `test`.`t1`.`g`
+ma_i	CREATE MATERIALIZED VIEW `ma_i` (`g`, `c`, `sv`, `av`, `ms`) ENGINE=InnoDB REFRESH MANUAL AS select `t1`.`g` AS `g`,count(0) AS `c`,sum(`t1`.`v`) AS `sv`,avg(`t1`.`v`) AS `av`,max(`t1`.`s`) AS `ms` from `t1` group by `t1`.`g`
 SHOW CREATE MATERIALIZED VIEW ma_w;
 Materialized View	Create Materialized View
-ma_w	CREATE MATERIALIZED VIEW `ma_w` (`g`, `c`, `sv`, `av`, `ms`) ENGINE=Aria REFRESH MANUAL AS select `test`.`t1`.`g` AS `g`,count(0) AS `c`,sum(`test`.`t1`.`v`) AS `sv`,avg(`test`.`t1`.`v`) AS `av`,max(`test`.`t1`.`s`) AS `ms` from `test`.`t1` group by `test`.`t1`.`g`
+ma_w	CREATE MATERIALIZED VIEW `ma_w` (`g`, `c`, `sv`, `av`, `ms`) ENGINE=Aria REFRESH MANUAL AS select `t1`.`g` AS `g`,count(0) AS `c`,sum(`t1`.`v`) AS `sv`,avg(`t1`.`v`) AS `av`,max(`t1`.`s`) AS `ms` from `t1` group by `t1`.`g`
 # The guard
 DELETE FROM mj_i;
 ERROR HY000: Table 'test.mj_i' is the storage of a materialized view and cannot be modified directly
@@ -137,10 +137,10 @@ g	c	sv	av	ms
 2	2	4.00	4.000000	d
 SHOW CREATE MATERIALIZED VIEW mj_w;
 Materialized View	Create Materialized View
-mj_w	CREATE MATERIALIZED VIEW `mj_w` (`id`, `s`, `w`) ENGINE=Aria REFRESH MANUAL AS select `test`.`t1`.`id` AS `id`,`test`.`t1`.`s` AS `s`,`test`.`t2`.`w` AS `w` from (`test`.`t1` left join `test`.`t2` on(`test`.`t2`.`t1_id` = `test`.`t1`.`id`))
+mj_w	CREATE MATERIALIZED VIEW `mj_w` (`id`, `s`, `w`) ENGINE=Aria REFRESH MANUAL AS select `t1`.`id` AS `id`,`t1`.`s` AS `s`,`t2`.`w` AS `w` from (`t1` left join `t2` on(`t2`.`t1_id` = `t1`.`id`))
 SHOW CREATE MATERIALIZED VIEW ma_w;
 Materialized View	Create Materialized View
-ma_w	CREATE MATERIALIZED VIEW `ma_w` (`g`, `c`, `sv`, `av`, `ms`) ENGINE=Aria REFRESH SYNCHRONOUS AS select `test`.`t1`.`g` AS `g`,count(0) AS `c`,sum(`test`.`t1`.`v`) AS `sv`,avg(`test`.`t1`.`v`) AS `av`,max(`test`.`t1`.`s`) AS `ms` from `test`.`t1` group by `test`.`t1`.`g`
+ma_w	CREATE MATERIALIZED VIEW `ma_w` (`g`, `c`, `sv`, `av`, `ms`) ENGINE=Aria REFRESH SYNCHRONOUS AS select `t1`.`g` AS `g`,count(0) AS `c`,sum(`t1`.`v`) AS `sv`,avg(`t1`.`v`) AS `av`,max(`t1`.`s`) AS `ms` from `t1` group by `t1`.`g`
 DROP MATERIALIZED VIEW mj_i, mj_w, ma_i, ma_w;
 SHOW TABLES;
 Tables_in_test

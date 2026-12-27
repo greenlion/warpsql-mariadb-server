@@ -3157,12 +3157,23 @@ bool Sql_cmd_drop_mview::execute(THD *thd)
         mview_table_kind(thd, to_lex(db), to_lex(state)) == MVIEW_STATE_TABLE)
       drop_list+= ", " + qualified(db, state);
   };
+  /*
+    IF EXISTS and an ordinary view: a note, as for DROP TABLE IF EXISTS of a
+    view. mariadb-dump makes a view with the name of a materialized view until
+    it can create that.
+  */
+  auto is_view= [](THD *thd, const TABLE_LIST *tl)
+  {
+    handlerton *hton= NULL;
+    return ha_table_exists(thd, &tl->db, &tl->table_name, NULL, &hton, NULL,
+                           0) && hton == view_pseudo_hton;
+  };
   for (TABLE_LIST *tl= tables; tl; tl= tl->next_global)
   {
     if (mview_table_kind(thd, tl->db, tl->table_name) != MVIEW_VIEW_TABLE)
     {
       if (!thd->lex->if_exists() ||
-          table_exists(thd, tl->db, tl->table_name))
+          (table_exists(thd, tl->db, tl->table_name) && !is_view(thd, tl)))
         DBUG_RETURN(not_a_mview(tl->db, tl->table_name));
       push_warning_printf(thd, Sql_condition::WARN_LEVEL_NOTE,
                           ER_MVIEW_NOT_A_MVIEW,

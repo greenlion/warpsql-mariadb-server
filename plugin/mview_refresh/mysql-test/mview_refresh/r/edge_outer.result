@@ -51,7 +51,7 @@ o4: 2 rows, 0 missing, 0 extra
 o5: 1 rows, 0 missing, 0 extra
 o6: 2 rows, 0 missing, 0 extra
 DROP MATERIALIZED VIEW o1, o2, o4, o5, o6;
-# a view whose conditions reject NULL is not refreshed completely
+# not refreshed completely
 INSERT INTO c VALUES (1, 1, 5), (2, 2, 7);
 UPDATE c SET k = 12 - k;
 o3: 2 rows, 0 missing, 0 extra

@@ -101,12 +101,33 @@ struct Mview_table
   /// The table of a hidden view of the same view
   bool hidden= false;
   /**
-    Join views: an ON condition that does not reject NULL reads columns of the
-    instance after an outer join has NULL-extended it. A row of the instance
-    that comes or goes changes rows of the join that it is not a part of: a
-    change of the table refreshes the view completely.
+    An ON condition that does not reject NULL reads columns of the instance
+    after an outer join has NULL-extended it. A row of the instance that comes
+    or goes changes rows of the join that it is not a part of: the rows of the
+    root it matters to are found with link_from. (Views without
+    Mview_def::has_links: a change of the table refreshes the view
+    completely.)
   */
   bool null_extension_read= false;
+
+  /*
+    The links of the instance to the root, see Link_builder in sql_mview.cc.
+    Only if Mview_def::has_links.
+  */
+
+  /// The other instances that decide which rows of the root a row of this one
+  /// is joined to, as indexes of Mview_def::tables
+  std::vector<unsigned> depends;
+  /**
+    If null_extension_read: FROM and WHERE of a join of only these instances,
+    with placeholders for the tables like Mview_def::from_template. It has
+    every row of the root that a row of the instance matters to, also if the
+    view has no row of both.
+  */
+  std::string link_from, link_where;
+  /// Aggregate views: the instance cannot change which groups a row of the
+  /// root belongs to
+  bool group_neutral= false;
   /// Every column of the instance that the view references, plus the key
   std::vector<std::string> ref_columns;
 
@@ -171,6 +192,9 @@ struct Mview_def
   /// The columns of the user
   std::vector<std::string> user_columns;
   bool is_aggregate= false;
+  /// The tables have the links to the root (Mview_table::depends, ...). Views
+  /// that were made by an older version do not.
+  bool has_links= false;
   /// Not empty: why the view cannot be REFRESH SYNCHRONOUS
   std::string manual_only;
   /// Reads a TIMESTAMP: exact only for sessions in UTC

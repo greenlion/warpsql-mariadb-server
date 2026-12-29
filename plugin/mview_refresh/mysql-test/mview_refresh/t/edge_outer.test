@@ -67,7 +67,7 @@ while ($step < 6)
   --inc $step
 }
 DROP MATERIALIZED VIEW o1, o2, o4, o5, o6;
---echo # a view whose conditions reject NULL is not refreshed completely
+--echo # not refreshed completely
 --let $before= query_get_value(SHOW STATUS LIKE 'Mview_refresh_full_refreshes', Value, 1)
 INSERT INTO c VALUES (1, 1, 5), (2, 2, 7);
 UPDATE c SET k = 12 - k;

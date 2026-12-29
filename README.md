@@ -207,18 +207,20 @@ base table cannot be identified. Use `REFRESH MANUAL` for these views:
 To compute rows or groups again, the plugin may briefly take read locks on base
 tables. `mview_refresh_pin_duty_percent` limits the time it spends on that.
 
-**Some changes need a complete refresh**, which the plugin runs by itself:
+**Changes that the binary log does not describe by rows need a complete
+refresh**, which the plugin runs by itself. `INSERT`, `UPDATE` and `DELETE` that
+are logged as rows do not:
 
 * DDL on a base table, including `TRUNCATE TABLE`;
 * DML that was logged in statement format;
 * changes to a table that a foreign key with `CASCADE`, `SET NULL` or
   `SET DEFAULT` connects to a base table;
-* a change to a table on the optional side of an outer join, when a later `ON`
-  condition in a view without aggregation accepts its missing rows (such as
-  `ON d.id = COALESCE(c.x, 0)`);
-* changes to compressed columns, and to temporal columns in the old storage format
-  from before MySQL 5.6;
 * a transaction that needs more memory than `mview_refresh_transaction_memory`.
+
+A view that an earlier version created has to be created again if an `ON`
+condition accepts the missing rows of an outer join (such as
+`ON d.id = COALESCE(c.x, 0)`), or changes to that table still refresh it
+completely.
 
 A view that cannot be refreshed is marked stale, for example after a column that
 it uses was dropped. The reason is written to the error log,

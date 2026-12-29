@@ -38,6 +38,8 @@ INSERT INTO g VALUES (5, 5);
 vc: 3 rows, 0 missing, 0 extra
 vj: 2 rows, 0 missing, 0 extra
 va: 2 rows, 0 missing, 0 extra
+full_refreshes
+0
 SELECT * FROM vc ORDER BY id;
 id	p_id	w
 200	NULL	4

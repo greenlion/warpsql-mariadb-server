@@ -131,10 +131,35 @@ struct Mview_table
   /// Every column of the instance that the view references, plus the key
   std::vector<std::string> ref_columns;
 
+  /**
+    Not a table of the user: a LEFT JOIN of the parent of a foreign key with a
+    referential action, see link_parents() in sql_mview.cc. Of its rows, only
+    changes of ref_columns matter. These are the last tables of the view.
+  */
+  bool added= false;
+  /**
+    An added table that is the root table again (a table that references
+    itself): when rows of the root are gone, so are the rows whose stored key
+    of this instance is theirs, and so on.
+  */
+  bool recursive= false;
+  /// The table of a hidden view that is a copy of this table of the user
+  /// (Mview_def::is_copy)
+  std::string copy_of_db, copy_of_table;
+
   // Set by mview_load_all() only
   /// Positions of pk_columns and ref_columns among the columns of the table
   std::vector<unsigned> pk_ordinals, ref_ordinals;
   bool key_nullable= false;
+};
+
+/** What a view does about the changes of a foreign key; the worst is kept */
+enum class Mview_cascade_use
+{
+  IRRELEVANT= 0,  ///< It changes no column that the view reads
+  LINKED= 1,      ///< The view has the key of the parent
+  COPIED= 2,      ///< The same, and it reads a copy of the parent
+  REFRESH= 3      ///< The view must be refreshed completely
 };
 
 /** One stored aggregate state of an aggregate view */
@@ -202,6 +227,9 @@ struct Mview_def
 
   /// A hidden view: the name of the view that it belongs to
   std::string owner;
+  /// A hidden view that is no part of the query: columns of one table, to
+  /// know the rows that a foreign key has deleted or changed
+  bool is_copy= false;
   /**
     The hidden views in the order in which they are filled: a view after
     those that it reads. They have the epoch and the refresh mode of the
@@ -222,6 +250,18 @@ struct Mview_def
   std::string from_template;
   /// The WHERE condition without the keyword; empty if none
   std::string where_sql;
+
+  /**
+    What becomes of the rows that a foreign key with a referential action
+    changes, by Mview_cascade::id(). Nothing is known of a foreign key that is
+    not here: its changes refresh the view completely.
+  */
+  std::map<std::string, Mview_cascade_use> cascades;
+  /// If there are added tables: these strings without them
+  std::string plain_from_sql, plain_from_template, plain_detail_columns;
+  std::string plain_detail_select;
+  /** Leave the added tables out */
+  void drop_added_tables();
 
   // Join views only
   std::string detail_columns;  ///< Column list of V
@@ -255,9 +295,14 @@ typedef std::pair<std::string, std::string> Mview_table_name;
 */
 struct Mview_cascade
 {
-  Mview_table_name parent;
-  std::vector<std::string> parent_columns;
+  Mview_table_name child, parent;
+  std::vector<std::string> child_columns, parent_columns;
   bool on_update= false, on_delete= false;
+  /// The rows of the child are not deleted, or do not get the new key, but
+  /// lose the key
+  bool delete_sets_null= false, update_sets_null= false;
+  /** Tells foreign keys apart, whatever their names are */
+  std::string id() const;
 };
 
 /**
@@ -292,6 +337,10 @@ typedef std::map<Mview_table_name, Mview_base_table> Mview_base_tables;
 */
 bool mview_load_all(THD *thd, std::vector<Mview_def> *views,
                     Mview_base_tables *tables);
+
+/** The definition as the query of the user reads the tables: without the
+    tables that were added to maintain the view */
+Mview_def mview_query_definition(const Mview_def &def);
 
 /** What the meaning of the text of a query depends on, except for the default
     schema: equal for two sessions in which the text is the same query */

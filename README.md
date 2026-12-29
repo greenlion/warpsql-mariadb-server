@@ -213,11 +213,26 @@ are logged as rows do not:
 
 * DDL on a base table, including `TRUNCATE TABLE`;
 * DML that was logged in statement format;
-* changes to a table that a foreign key with `CASCADE`, `SET NULL` or
-  `SET DEFAULT` connects to a base table;
 * a transaction that needs more memory than `mview_refresh_transaction_memory`.
 
-A view that an earlier version created has to be created again if an `ON`
+**Foreign keys with `CASCADE` or `SET NULL`**: InnoDB does not write the rows that
+they delete or change to the binary log, only the row of the parent. So
+`CREATE MATERIALIZED VIEW` joins the parent table, and its parents, to the view
+by itself:
+
+* The join is a `LEFT JOIN`, so the view keeps the rows whose foreign key is
+  `NULL`. Invisible columns of the view store the keys.
+* A view with aggregation reads a copy of the child table that has the columns
+  it needs, and so does a view that reads a table that references itself with
+  `ON DELETE CASCADE` together with other tables. The copies are hidden tables
+  named `<view>$mv_d<number>`, which take disk space.
+* `SHOW CREATE MATERIALIZED VIEW`, dumps and query rewrite are not affected.
+* The foreign keys are those that exist when the view is created. After one is
+  added, create the view again; until then its cascades refresh the view
+  completely. So does a foreign key that references columns that are not unique.
+
+A view that an earlier version created has to be created again to have these
+joins, and also if an `ON`
 condition accepts the missing rows of an outer join (such as
 `ON d.id = COALESCE(c.x, 0)`), or changes to that table still refresh it
 completely.

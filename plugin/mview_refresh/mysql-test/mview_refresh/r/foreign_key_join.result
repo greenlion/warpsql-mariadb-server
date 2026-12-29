@@ -1,0 +1,367 @@
+call mtr.add_suppression("MVIEW_REFRESH");
+#
+# The parents of foreign keys with CASCADE and SET NULL are joined to the
+# materialized view, which is not refreshed completely when they change
+#
+CREATE TABLE g (id INT PRIMARY KEY, n INT) ENGINE=InnoDB;
+CREATE TABLE p (id INT PRIMARY KEY, g_id INT, code VARCHAR(5) UNIQUE, v INT, FOREIGN KEY (g_id) REFERENCES g (id) ON DELETE CASCADE ON UPDATE CASCADE) ENGINE=InnoDB;
+CREATE TABLE c (id INT PRIMARY KEY, p_id INT, w INT, FOREIGN KEY (p_id) REFERENCES p (id) ON DELETE CASCADE ON UPDATE CASCADE) ENGINE=InnoDB;
+CREATE TABLE s (id INT PRIMARY KEY, p_id INT, w INT, CONSTRAINT s_p FOREIGN KEY (p_id) REFERENCES p (id) ON DELETE SET NULL ON UPDATE SET NULL) ENGINE=InnoDB;
+# no primary key, and a key that is not the primary key of the parent
+CREATE TABLE u (pc VARCHAR(5), w INT, FOREIGN KEY (pc) REFERENCES p (code) ON DELETE CASCADE ON UPDATE CASCADE) ENGINE=InnoDB;
+# a table that references itself
+CREATE TABLE t (id INT PRIMARY KEY, boss INT, w INT, FOREIGN KEY (boss) REFERENCES t (id) ON DELETE CASCADE) ENGINE=InnoDB;
+CREATE TABLE l (id INT PRIMARY KEY, t_id INT, w INT, FOREIGN KEY (t_id) REFERENCES t (id) ON DELETE CASCADE) ENGINE=InnoDB;
+# tables that reference each other
+CREATE TABLE a (id INT PRIMARY KEY, b_id INT) ENGINE=InnoDB;
+CREATE TABLE b (id INT PRIMARY KEY, a_id INT, w INT, FOREIGN KEY (a_id) REFERENCES a (id) ON DELETE CASCADE) ENGINE=InnoDB;
+ALTER TABLE a ADD CONSTRAINT a_b FOREIGN KEY (b_id) REFERENCES b (id) ON DELETE CASCADE;
+CREATE TABLE x (id INT PRIMARY KEY, k INT) ENGINE=InnoDB;
+INSERT INTO g VALUES (1, 1), (2, 2), (3, 3);
+INSERT INTO p VALUES (10, 1, 'a', 1), (11, 1, 'b', 2), (20, 2, 'c', 3), (30, 3, 'd', 4), (40, NULL, 'e', 5);
+INSERT INTO c VALUES (100, 10, 1), (101, 10, 2), (110, 11, 3), (200, 20, 4), (300, 30, 5), (400, 40, 6), (500, NULL, 7);
+INSERT INTO s SELECT * FROM c;
+INSERT INTO u VALUES ('a', 1), ('a', 1), ('b', 2), ('c', 3), ('d', 4), (NULL, 5);
+INSERT INTO t VALUES (1, NULL, 1), (2, 1, 1), (3, 2, 2), (4, 3, 2), (5, 4, 1), (6, 1, 3), (7, NULL, 3), (8, 7, 1);
+INSERT INTO l VALUES (1, 1, 1), (4, 4, 1), (5, 5, 2), (6, 6, 1), (8, 8, 2), (9, NULL, 2);
+INSERT INTO a VALUES (1, NULL);
+INSERT INTO b VALUES (1, 1, 1), (2, NULL, 2);
+INSERT INTO a VALUES (2, 1), (3, 2);
+INSERT INTO b VALUES (3, 2, 1), (4, 3, 2);
+INSERT INTO x VALUES (0, 1), (10, 1), (11, 2), (20, 2), (21, 3), (30, 3);
+# an orphan is a row of the view, too
+SET foreign_key_checks= 0;
+INSERT INTO c VALUES (900, 99, 9);
+SET foreign_key_checks= 1;
+CREATE MATERIALIZED VIEW v1 ENGINE=InnoDB REFRESH SYNCHRONOUS AS SELECT * FROM c;
+CREATE MATERIALIZED VIEW v2 ENGINE=InnoDB REFRESH SYNCHRONOUS AS SELECT p_id, COUNT(*) AS n, SUM(w) AS s, MIN(w) AS m FROM c GROUP BY p_id;
+CREATE MATERIALIZED VIEW v3 ENGINE=InnoDB REFRESH SYNCHRONOUS AS SELECT COUNT(*) AS n FROM c;
+CREATE MATERIALIZED VIEW v4 ENGINE=InnoDB REFRESH SYNCHRONOUS AS SELECT p.id, p.g_id, c.id AS cid, c.w FROM p LEFT JOIN c ON c.p_id = p.id;
+CREATE MATERIALIZED VIEW v5 ENGINE=InnoDB REFRESH SYNCHRONOUS AS SELECT c.id, p.v FROM c JOIN p ON c.p_id = p.id WHERE p.v < 4;
+CREATE MATERIALIZED VIEW v6 ENGINE=InnoDB REFRESH SYNCHRONOUS AS SELECT p.v, COUNT(*) AS n, SUM(c.w) AS s FROM c JOIN p ON c.p_id = p.id GROUP BY p.v;
+CREATE MATERIALIZED VIEW v7 ENGINE=InnoDB REFRESH SYNCHRONOUS AS SELECT x.id, c.id AS cid FROM x LEFT JOIN c ON c.p_id = x.id WHERE COALESCE(c.w, 0) < 3;
+CREATE MATERIALIZED VIEW v8 ENGINE=InnoDB REFRESH SYNCHRONOUS AS SELECT id, w FROM s WHERE p_id IS NULL;
+CREATE MATERIALIZED VIEW v9 ENGINE=InnoDB REFRESH SYNCHRONOUS AS SELECT p_id, COUNT(*) AS n FROM s GROUP BY p_id;
+CREATE MATERIALIZED VIEW v10 ENGINE=InnoDB REFRESH SYNCHRONOUS AS SELECT w, COUNT(*) AS n FROM s GROUP BY w;
+CREATE MATERIALIZED VIEW v11 ENGINE=InnoDB REFRESH SYNCHRONOUS AS SELECT pc, w FROM u;
+CREATE MATERIALIZED VIEW v12 ENGINE=InnoDB REFRESH SYNCHRONOUS AS SELECT pc, SUM(w) AS s FROM u GROUP BY pc;
+CREATE MATERIALIZED VIEW v13 ENGINE=InnoDB REFRESH SYNCHRONOUS AS SELECT id, w FROM t;
+CREATE MATERIALIZED VIEW v14 ENGINE=InnoDB REFRESH SYNCHRONOUS AS SELECT w, COUNT(*) AS n FROM t GROUP BY w;
+CREATE MATERIALIZED VIEW v15 ENGINE=InnoDB REFRESH SYNCHRONOUS AS WITH y AS (SELECT p_id, SUM(w) AS s FROM c GROUP BY p_id) SELECT p.id, y.s FROM p LEFT JOIN y ON y.p_id = p.id;
+CREATE MATERIALIZED VIEW v16 ENGINE=InnoDB REFRESH SYNCHRONOUS AS SELECT test.c.w, COUNT(*) AS n FROM test.c GROUP BY test.c.w;
+CREATE MATERIALIZED VIEW v17 ENGINE=InnoDB REFRESH SYNCHRONOUS AS SELECT id, w FROM l;
+CREATE MATERIALIZED VIEW v18 ENGINE=InnoDB REFRESH SYNCHRONOUS AS SELECT w, COUNT(*) AS n FROM l GROUP BY w;
+CREATE MATERIALIZED VIEW v19 ENGINE=InnoDB REFRESH SYNCHRONOUS AS SELECT t.w, COUNT(*) AS n, SUM(l.id) AS s FROM l JOIN t ON l.t_id = t.id GROUP BY t.w;
+CREATE MATERIALIZED VIEW v20 ENGINE=InnoDB REFRESH SYNCHRONOUS AS SELECT id, w FROM b;
+CREATE MATERIALIZED VIEW v21 ENGINE=InnoDB REFRESH SYNCHRONOUS AS SELECT w, COUNT(*) AS n FROM b GROUP BY w;
+CREATE MATERIALIZED VIEW v22 ENGINE=InnoDB REFRESH SYNCHRONOUS AS SELECT x.id, t.id AS tid FROM x JOIN t ON t.w = x.k;
+# the join and the copy of a table are not shown
+SHOW CREATE MATERIALIZED VIEW v1;
+Materialized View	Create Materialized View
+v1	CREATE MATERIALIZED VIEW `v1` (`id`, `p_id`, `w`) ENGINE=InnoDB REFRESH SYNCHRONOUS AS select `c`.`id` AS `id`,`c`.`p_id` AS `p_id`,`c`.`w` AS `w` from `c`
+SHOW CREATE MATERIALIZED VIEW v2;
+Materialized View	Create Materialized View
+v2	CREATE MATERIALIZED VIEW `v2` (`p_id`, `n`, `s`, `m`) ENGINE=InnoDB REFRESH SYNCHRONOUS AS select `c`.`p_id` AS `p_id`,count(0) AS `n`,sum(`c`.`w`) AS `s`,min(`c`.`w`) AS `m` from `c` group by `c`.`p_id`
+SHOW CREATE MATERIALIZED VIEW v15;
+Materialized View	Create Materialized View
+v15	CREATE MATERIALIZED VIEW `v15` (`id`, `s`) ENGINE=InnoDB REFRESH SYNCHRONOUS AS select `p`.`id` AS `id`,`y`.`s` AS `s` from (`p` left join (select `c`.`p_id` AS `p_id`,sum(`c`.`w`) AS `s` from `c` group by `c`.`p_id`) `y` on(`y`.`p_id` = `p`.`id`))
+SHOW COLUMNS FROM v1;
+Field	Type	Null	Key	Default	Extra
+id	int(11)	YES	MUL	NULL	
+p_id	int(11)	YES		NULL	
+w	int(11)	YES		NULL	
+mv$row_id	bigint(20) unsigned	NO	PRI	NULL	auto_increment, INVISIBLE
+mv$pk1_0	int(11)	YES	MUL	NULL	INVISIBLE
+mv$pk2_0	int(11)	YES	MUL	NULL	INVISIBLE
+SELECT table_name FROM information_schema.tables WHERE table_schema = 'test' AND table_name LIKE 'v%$mv\_d_' ORDER BY table_name;
+table_name
+v12$mv_d1
+v14$mv_d1
+v15$mv_d1
+v15$mv_d2
+v16$mv_d1
+v17$mv_d1
+v18$mv_d1
+v18$mv_d2
+v19$mv_d1
+v19$mv_d2
+v2$mv_d1
+v21$mv_d1
+v22$mv_d1
+v3$mv_d1
+v6$mv_d1
+v6$mv_d2
+v7$mv_d1
+v8$mv_d1
+v9$mv_d1
+DELETE FROM p WHERE id = 11;
+v1: 7 rows, 0 missing, 0 extra
+v2: 6 rows, 0 missing, 0 extra
+v3: 1 rows, 0 missing, 0 extra
+v4: 5 rows, 0 missing, 0 extra
+v5: 3 rows, 0 missing, 0 extra
+v6: 4 rows, 0 missing, 0 extra
+v7: 5 rows, 0 missing, 0 extra
+v8: 2 rows, 0 missing, 0 extra
+v9: 5 rows, 0 missing, 0 extra
+v10: 7 rows, 0 missing, 0 extra
+v11: 5 rows, 0 missing, 0 extra
+v12: 4 rows, 0 missing, 0 extra
+v13: 8 rows, 0 missing, 0 extra
+v14: 3 rows, 0 missing, 0 extra
+v15: 4 rows, 0 missing, 0 extra
+v16: 7 rows, 0 missing, 0 extra
+v17: 6 rows, 0 missing, 0 extra
+v18: 2 rows, 0 missing, 0 extra
+v19: 3 rows, 0 missing, 0 extra
+v20: 4 rows, 0 missing, 0 extra
+v21: 2 rows, 0 missing, 0 extra
+v22: 16 rows, 0 missing, 0 extra
+UPDATE p SET id = 21 WHERE id = 20;
+UPDATE p SET code = 'z' WHERE code = 'a';
+v1: 7 rows, 0 missing, 0 extra
+v2: 6 rows, 0 missing, 0 extra
+v3: 1 rows, 0 missing, 0 extra
+v4: 5 rows, 0 missing, 0 extra
+v5: 3 rows, 0 missing, 0 extra
+v6: 4 rows, 0 missing, 0 extra
+v7: 5 rows, 0 missing, 0 extra
+v8: 3 rows, 0 missing, 0 extra
+v9: 4 rows, 0 missing, 0 extra
+v10: 7 rows, 0 missing, 0 extra
+v11: 5 rows, 0 missing, 0 extra
+v12: 4 rows, 0 missing, 0 extra
+v13: 8 rows, 0 missing, 0 extra
+v14: 3 rows, 0 missing, 0 extra
+v15: 4 rows, 0 missing, 0 extra
+v16: 7 rows, 0 missing, 0 extra
+v17: 6 rows, 0 missing, 0 extra
+v18: 2 rows, 0 missing, 0 extra
+v19: 3 rows, 0 missing, 0 extra
+v20: 4 rows, 0 missing, 0 extra
+v21: 2 rows, 0 missing, 0 extra
+v22: 16 rows, 0 missing, 0 extra
+# the parent of the parent
+DELETE FROM g WHERE id = 1;
+UPDATE g SET id = 33 WHERE id = 3;
+v1: 5 rows, 0 missing, 0 extra
+v2: 5 rows, 0 missing, 0 extra
+v3: 1 rows, 0 missing, 0 extra
+v4: 3 rows, 0 missing, 0 extra
+v5: 1 rows, 0 missing, 0 extra
+v6: 3 rows, 0 missing, 0 extra
+v7: 4 rows, 0 missing, 0 extra
+v8: 5 rows, 0 missing, 0 extra
+v9: 3 rows, 0 missing, 0 extra
+v10: 7 rows, 0 missing, 0 extra
+v11: 3 rows, 0 missing, 0 extra
+v12: 3 rows, 0 missing, 0 extra
+v13: 8 rows, 0 missing, 0 extra
+v14: 3 rows, 0 missing, 0 extra
+v15: 3 rows, 0 missing, 0 extra
+v16: 5 rows, 0 missing, 0 extra
+v17: 6 rows, 0 missing, 0 extra
+v18: 2 rows, 0 missing, 0 extra
+v19: 3 rows, 0 missing, 0 extra
+v20: 4 rows, 0 missing, 0 extra
+v21: 2 rows, 0 missing, 0 extra
+v22: 16 rows, 0 missing, 0 extra
+# the rows below a row of the same table
+DELETE FROM t WHERE id = 2;
+v1: 5 rows, 0 missing, 0 extra
+v2: 5 rows, 0 missing, 0 extra
+v3: 1 rows, 0 missing, 0 extra
+v4: 3 rows, 0 missing, 0 extra
+v5: 1 rows, 0 missing, 0 extra
+v6: 3 rows, 0 missing, 0 extra
+v7: 4 rows, 0 missing, 0 extra
+v8: 5 rows, 0 missing, 0 extra
+v9: 3 rows, 0 missing, 0 extra
+v10: 7 rows, 0 missing, 0 extra
+v11: 3 rows, 0 missing, 0 extra
+v12: 3 rows, 0 missing, 0 extra
+v13: 4 rows, 0 missing, 0 extra
+v14: 2 rows, 0 missing, 0 extra
+v15: 3 rows, 0 missing, 0 extra
+v16: 5 rows, 0 missing, 0 extra
+v17: 4 rows, 0 missing, 0 extra
+v18: 2 rows, 0 missing, 0 extra
+v19: 2 rows, 0 missing, 0 extra
+v20: 4 rows, 0 missing, 0 extra
+v21: 2 rows, 0 missing, 0 extra
+v22: 8 rows, 0 missing, 0 extra
+BEGIN;
+INSERT INTO p VALUES (50, 2, 'f', 1);
+INSERT INTO c VALUES (501, 50, 1), (502, 21, 2);
+UPDATE c SET p_id = 50 WHERE id = 400;
+UPDATE t SET boss = 1 WHERE id = 7;
+DELETE FROM a WHERE id = 1;
+DELETE FROM p WHERE id = 50;
+DELETE FROM t WHERE id = 1;
+COMMIT;
+v1: 5 rows, 0 missing, 0 extra
+v2: 4 rows, 0 missing, 0 extra
+v3: 1 rows, 0 missing, 0 extra
+v4: 4 rows, 0 missing, 0 extra
+v5: 2 rows, 0 missing, 0 extra
+v6: 2 rows, 0 missing, 0 extra
+v7: 5 rows, 0 missing, 0 extra
+v8: 5 rows, 0 missing, 0 extra
+v9: 3 rows, 0 missing, 0 extra
+v10: 7 rows, 0 missing, 0 extra
+v11: 3 rows, 0 missing, 0 extra
+v12: 3 rows, 0 missing, 0 extra
+v13: 0 rows, 0 missing, 0 extra
+v14: 0 rows, 0 missing, 0 extra
+v15: 3 rows, 0 missing, 0 extra
+v16: 5 rows, 0 missing, 0 extra
+v17: 1 rows, 0 missing, 0 extra
+v18: 1 rows, 0 missing, 0 extra
+v19: 0 rows, 0 missing, 0 extra
+v20: 2 rows, 0 missing, 0 extra
+v21: 1 rows, 0 missing, 0 extra
+v22: 0 rows, 0 missing, 0 extra
+# the parent of the orphan
+INSERT INTO p VALUES (99, 33, 'o', 2);
+UPDATE g SET id = 34 WHERE id = 33;
+DELETE FROM p WHERE id = 99;
+v1: 4 rows, 0 missing, 0 extra
+v2: 3 rows, 0 missing, 0 extra
+v3: 1 rows, 0 missing, 0 extra
+v4: 4 rows, 0 missing, 0 extra
+v5: 2 rows, 0 missing, 0 extra
+v6: 2 rows, 0 missing, 0 extra
+v7: 5 rows, 0 missing, 0 extra
+v8: 5 rows, 0 missing, 0 extra
+v9: 3 rows, 0 missing, 0 extra
+v10: 7 rows, 0 missing, 0 extra
+v11: 3 rows, 0 missing, 0 extra
+v12: 3 rows, 0 missing, 0 extra
+v13: 0 rows, 0 missing, 0 extra
+v14: 0 rows, 0 missing, 0 extra
+v15: 3 rows, 0 missing, 0 extra
+v16: 4 rows, 0 missing, 0 extra
+v17: 1 rows, 0 missing, 0 extra
+v18: 1 rows, 0 missing, 0 extra
+v19: 0 rows, 0 missing, 0 extra
+v20: 2 rows, 0 missing, 0 extra
+v21: 1 rows, 0 missing, 0 extra
+v22: 0 rows, 0 missing, 0 extra
+# changes that do not matter, and REPLACE
+UPDATE g SET n = n + 1;
+UPDATE p SET v = v + 1;
+INSERT INTO s VALUES (901, 21, 1);
+REPLACE INTO p VALUES (21, 2, 'c', 1);
+v1: 2 rows, 0 missing, 0 extra
+v2: 2 rows, 0 missing, 0 extra
+v3: 1 rows, 0 missing, 0 extra
+v4: 3 rows, 0 missing, 0 extra
+v5: 0 rows, 0 missing, 0 extra
+v6: 1 rows, 0 missing, 0 extra
+v7: 5 rows, 0 missing, 0 extra
+v8: 6 rows, 0 missing, 0 extra
+v9: 3 rows, 0 missing, 0 extra
+v10: 7 rows, 0 missing, 0 extra
+v11: 2 rows, 0 missing, 0 extra
+v12: 2 rows, 0 missing, 0 extra
+v13: 0 rows, 0 missing, 0 extra
+v14: 0 rows, 0 missing, 0 extra
+v15: 3 rows, 0 missing, 0 extra
+v16: 2 rows, 0 missing, 0 extra
+v17: 1 rows, 0 missing, 0 extra
+v18: 1 rows, 0 missing, 0 extra
+v19: 0 rows, 0 missing, 0 extra
+v20: 2 rows, 0 missing, 0 extra
+v21: 1 rows, 0 missing, 0 extra
+v22: 0 rows, 0 missing, 0 extra
+DELETE FROM g;
+DELETE FROM p;
+v1: 1 rows, 0 missing, 0 extra
+v2: 1 rows, 0 missing, 0 extra
+v3: 1 rows, 0 missing, 0 extra
+v4: 0 rows, 0 missing, 0 extra
+v5: 0 rows, 0 missing, 0 extra
+v6: 0 rows, 0 missing, 0 extra
+v7: 6 rows, 0 missing, 0 extra
+v8: 8 rows, 0 missing, 0 extra
+v9: 1 rows, 0 missing, 0 extra
+v10: 7 rows, 0 missing, 0 extra
+v11: 1 rows, 0 missing, 0 extra
+v12: 1 rows, 0 missing, 0 extra
+v13: 0 rows, 0 missing, 0 extra
+v14: 0 rows, 0 missing, 0 extra
+v15: 0 rows, 0 missing, 0 extra
+v16: 1 rows, 0 missing, 0 extra
+v17: 1 rows, 0 missing, 0 extra
+v18: 1 rows, 0 missing, 0 extra
+v19: 0 rows, 0 missing, 0 extra
+v20: 2 rows, 0 missing, 0 extra
+v21: 1 rows, 0 missing, 0 extra
+v22: 0 rows, 0 missing, 0 extra
+full_refreshes
+0
+# the parent can be dropped with the foreign key
+INSERT INTO g VALUES (1, 1);
+INSERT INTO p VALUES (10, 1, 'a', 1);
+INSERT INTO s VALUES (1, 10, 1);
+ALTER TABLE a DROP FOREIGN KEY a_b;
+DROP TABLE c, u, b, a;
+ALTER TABLE s DROP FOREIGN KEY s_p;
+DROP MATERIALIZED VIEW v1, v2, v3, v4, v5, v6, v7, v11, v12, v15, v16, v17, v18, v19, v20, v21, v22;
+DROP TABLE p;
+INSERT INTO s VALUES (2, 77, 1);
+v8: 8 rows, 0 missing, 0 extra
+v9: 3 rows, 0 missing, 0 extra
+REFRESH MATERIALIZED VIEW v8;
+REFRESH MATERIALIZED VIEW v9;
+INSERT INTO s VALUES (3, NULL, 1);
+v8: 9 rows, 0 missing, 0 extra
+v9: 3 rows, 0 missing, 0 extra
+SHOW STATUS LIKE 'Mview_refresh_stale_views';
+Variable_name	Value
+Mview_refresh_stale_views	0
+# a foreign key that is added later is not in the view: a complete refresh
+ALTER TABLE x ADD t_id INT;
+CREATE MATERIALIZED VIEW later ENGINE=InnoDB REFRESH SYNCHRONOUS AS SELECT id, t_id FROM x;
+INSERT INTO t VALUES (70, NULL, 1);
+UPDATE x SET t_id = 70 WHERE id < 12;
+ALTER TABLE x ADD CONSTRAINT x_t FOREIGN KEY (t_id) REFERENCES t (id) ON DELETE CASCADE;
+DELETE FROM t WHERE id = 70;
+later: 3 rows, 0 missing, 0 extra
+DROP MATERIALIZED VIEW later;
+ALTER TABLE x DROP FOREIGN KEY x_t;
+# a prepared statement, a REFRESH MANUAL view that is changed later
+CREATE TABLE c (id INT PRIMARY KEY, t_id INT, w INT, CONSTRAINT c_ibfk_1 FOREIGN KEY (t_id) REFERENCES t (id) ON DELETE CASCADE) ENGINE=InnoDB;
+INSERT INTO t VALUES (80, NULL, 1), (81, NULL, 1);
+INSERT INTO c VALUES (1, 80, 1), (2, 80, 2), (3, 81, 1);
+PREPARE st FROM 'CREATE MATERIALIZED VIEW ps ENGINE=InnoDB REFRESH MANUAL AS SELECT test.c.w, COUNT(*) AS n FROM test.c GROUP BY w';
+EXECUTE st;
+DROP MATERIALIZED VIEW ps;
+EXECUTE st;
+DEALLOCATE PREPARE st;
+ALTER MATERIALIZED VIEW ps REFRESH SYNCHRONOUS;
+REFRESH MATERIALIZED VIEW ps;
+DELETE FROM t WHERE id = 80;
+ps: 1 rows, 0 missing, 0 extra
+full_refreshes
+0
+# a table that references itself, dropped after the foreign key
+ALTER TABLE c DROP FOREIGN KEY c_ibfk_1;
+DROP MATERIALIZED VIEW v8, v9, v10, v13, v14;
+DROP TABLE l, t;
+INSERT INTO c VALUES (5, 99, 1);
+ps: 1 rows, 0 missing, 0 extra
+REFRESH MATERIALIZED VIEW ps;
+INSERT INTO c VALUES (6, 99, 1);
+ps: 1 rows, 0 missing, 0 extra
+SHOW STATUS LIKE 'Mview_refresh_stale_views';
+Variable_name	Value
+Mview_refresh_stale_views	0
+DROP MATERIALIZED VIEW ps;
+SHOW TABLES;
+Tables_in_test
+c
+g
+s
+x
+DROP TABLE c, x, s, g;

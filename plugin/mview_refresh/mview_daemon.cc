@@ -652,6 +652,15 @@ struct Batch
 };
 
 /** A table whose row events are read */
+/**
+  What stands for a table in Changes::refresh_tables if a foreign key changed
+  its rows: the views that find these rows by the parent are not refreshed.
+*/
+static Mview_table_name cascaded_rows(const Mview_table_name &table)
+{
+  return {table.first, table.second + std::string("\0cascade", 8)};
+}
+
 struct Tracked_table
 {
   const Mview_base_table *base;
@@ -748,6 +757,9 @@ struct View
   /// inserted, as a delta table, and their number
   std::string changed_rows;
   ulonglong changed_count= 0;
+  /// Its tables whose rows may be changed by a foreign key without a way to
+  /// find them
+  std::set<Mview_table_name> cascaded_tables;
 
   std::vector<std::string> all_tmp_tables() const
   {
@@ -1983,13 +1995,13 @@ bool Daemon::load_views()
       mark_in_sync(&view);
     count++;
 
-    for (const View *member : members)
+    for (View *member : members)
     for (const Mview_table &table : member->def.tables)
     {
       const Mview_table_name name(table.db, table.table);
       std::set<unsigned> columns(table.pk_ordinals.begin(),
                                  table.pk_ordinals.end());
-      if (!member->delta.empty())
+      if (!member->delta.empty() || table.added || member->def.is_copy)
         columns.insert(table.ref_ordinals.begin(), table.ref_ordinals.end());
       track(name, columns);
       tracked[name].is_base= true;
@@ -2006,10 +2018,22 @@ bool Daemon::load_views()
           continue;
         for (const Mview_cascade &cascade : base->second.cascades)
         {
+          const auto &uses= member->def.cascades;
+          const auto use= uses.find(cascade.id());
+          if (use != uses.end() &&
+              (use->second == Mview_cascade_use::IRRELEVANT ||
+               use->second == Mview_cascade_use::COPIED))
+            continue;
           auto parent= base_tables.find(cascade.parent);
           if (parent == base_tables.end())
             continue;
-          Tracked_table::Child link= {name, cascade.on_update,
+          if (use != uses.end() && use->second == Mview_cascade_use::LINKED)
+          {
+            /* It reads the parent */
+            queue.push_back(cascade.parent);
+            continue;
+          }
+          Tracked_table::Child link= {cascaded_rows(name), cascade.on_update,
                                       cascade.on_delete, {}};
           const String_vector &all= parent->second.columns;
           for (const std::string &column : cascade.parent_columns)
@@ -2019,6 +2043,7 @@ bool Daemon::load_views()
                 link.columns.push_back((unsigned) c);
           track(cascade.parent, {link.columns.begin(), link.columns.end()});
           tracked[cascade.parent].children.push_back(link);
+          member->cascaded_tables.insert(name);
           queue.push_back(cascade.parent);
         }
       }
@@ -3152,7 +3177,7 @@ bool Daemon::join_needs_pin(const View &view) const
   for (size_t t= 0; t < view.def.tables.size(); t++)
   {
     const Mview_table &table= view.def.tables[t];
-    if (t == view.def.root)
+    if (t == view.def.root || table.added)
       continue;
     if (const View *hidden= hidden_view(table))
     {
@@ -3215,9 +3240,27 @@ void Daemon::make_key_sets(const View &view, std::vector<Key_sets> *keys) const
         *key= "(" + *key + ")";
       return false;
     };
+    /* The view has nothing of an added table but its keys. A copy is only made
+       for its columns, and what changes in it others compute again. */
+    auto same_keys= [&](const Row_change &row)
+    {
+      for (unsigned ordinal : table.ref_ordinals)
+      {
+        const int slot= changes->second.slot(ordinal);
+        if (slot < 0)
+          return false;
+        const Cell &before= row.before[slot], &after= row.after[slot];
+        if (before.state != after.state || before.literal != after.literal ||
+            before.state == Cell_state::UNSUPPORTED ||
+            before.state == Cell_state::ABSENT)
+          return false;
+      }
+      return true;
+    };
     for (const Row_change &row : changes->second.rows)
     {
-      if (is_applied(view, row))
+      if (is_applied(view, row) ||
+          ((table.added || view.def.is_copy) && row.has_old() && row.has_new() && same_keys(row)))
         continue;
       std::string old_key, new_key;
       bool old_null, new_null;
@@ -3579,7 +3622,7 @@ bool Daemon::apply_join_once(View *view, const std::vector<Key_sets> &keys,
     std::vector<size_t> changed;
     for (size_t t= 0; t < def.tables.size(); t++)
     {
-      if (t == def.root)
+      if (t == def.root || def.tables[t].added)
         continue;
       size_t rows;
       if (fill_delta(*view, t, &rows, why_not, error))
@@ -3605,6 +3648,41 @@ bool Daemon::apply_join_once(View *view, const std::vector<Key_sets> &keys,
     return true;
   if (!count)
     return false;
+
+  /*
+    A table that references itself: a foreign key has deleted the rows whose
+    parents are gone, the rows whose parents these were, and so on.
+  */
+  for (bool more= true; more; )
+  {
+    const ulonglong before= count;
+    for (const Mview_table &table : def.tables)
+    {
+      if (!table.recursive)
+        continue;
+      std::string gone, child;
+      for (size_t k= 0; k < root.pk_columns.size(); k++)
+      {
+        gone+= (k ? " AND `mvr`." : "`mvr`.") + quote(root.pk_columns[k]) +
+               " = `mvk`." + view->key_cols[k];
+        const size_t part=
+          std::find(table.pk_columns.begin(), table.pk_columns.end(),
+                    root.pk_columns[k]) - table.pk_columns.begin();
+        child+= (k ? " AND `mvd`." : "`mvd`.") +
+                quote(table.key_columns.at(part)) +
+                " = `mvk`." + view->key_cols[k];
+      }
+      if (exec(insert_k + "SELECT DISTINCT " + view_root + " FROM " +
+               view->key_table + " AS `mvk` JOIN " + view->name +
+               " AS `mvd` ON " + child + " WHERE NOT EXISTS (SELECT 1 FROM " +
+               qualified(root.db, root.table) + " AS `mvr` WHERE " + gone +
+               ")", error) ||
+          exec_number("SELECT COUNT(*) FROM " + view->key_table, error,
+                      &count))
+        return true;
+    }
+    more= count != before;
+  }
 
   std::string on, match;
   for (size_t k= 0; k < root.pk_columns.size(); k++)
@@ -5064,7 +5142,13 @@ Result Daemon::apply_view(View *view, bool allow_defer, bool *waits)
   {
     for (const Mview_table &table : member.def.tables)
     {
-      auto it= batch.changes.refresh_tables.find({table.db, table.table});
+      const Mview_table_name name(table.db, table.table);
+      auto it= batch.changes.refresh_tables.find(name);
+      refresh|= it != batch.changes.refresh_tables.end() &&
+                !is_filled_after(member.def, it->second);
+      if (!member.cascaded_tables.count(name))
+        continue;
+      it= batch.changes.refresh_tables.find(cascaded_rows(name));
       refresh|= it != batch.changes.refresh_tables.end() &&
                 !is_filled_after(member.def, it->second);
     }

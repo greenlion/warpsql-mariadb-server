@@ -1,0 +1,39 @@
+SET default_storage_engine=InnoDB;
+#
+# Views of tables whose foreign keys have CASCADE or SET NULL have the
+# parent joined to them, or read a copy of the table: queries are answered
+# from them as if they did not
+#
+call mtr.add_suppression("MVIEW_REFRESH");
+CREATE TABLE p (id INT PRIMARY KEY, v INT NOT NULL);
+CREATE TABLE c (id INT PRIMARY KEY, p_id INT, q_id INT NOT NULL, w INT NOT NULL, FOREIGN KEY (p_id) REFERENCES p (id) ON DELETE SET NULL, FOREIGN KEY (q_id) REFERENCES p (id) ON DELETE CASCADE ON UPDATE CASCADE);
+INSERT INTO p VALUES (1, 1), (2, 2), (3, 3), (4, 1);
+INSERT INTO c VALUES (1, 1, 2, 1), (2, 1, 2, 2), (3, 2, 1, 3), (4, NULL, 3, 4), (5, 3, 3, 5), (6, 3, 4, 7);
+CREATE MATERIALIZED VIEW agg AS SELECT p_id, q_id, COUNT(*) AS n, SUM(w) AS s FROM c GROUP BY p_id, q_id;
+CREATE MATERIALIZED VIEW j AS SELECT c.id, c.q_id, c.w, p.v FROM c JOIN p ON p.id = c.p_id;
+CREATE MATERIALIZED VIEW cte AS WITH x AS (SELECT q_id, SUM(w) AS s FROM c GROUP BY q_id) SELECT p.v, x.s FROM p JOIN x ON x.q_id = p.id;
+SELECT p_id, COUNT(*), SUM(w) FROM c GROUP BY p_id;
+# rewritten: SELECT `agg`.`mv$g0` AS `p_id`, CAST(COALESCE(SUM(`agg`.`mv$count`),0) AS SIGNED) AS `COUNT(*)`, SUM(`agg`.`mv$s1`) AS `SUM(w)` FROM `test`.`agg` `agg` GROUP BY `agg`.`mv$g0`
+SELECT q_id, SUM(w) FROM c GROUP BY q_id;
+# rewritten: SELECT `cte$mv_d2`.`mv$g0` AS `q_id`, `cte$mv_d2`.`mv$s1` AS `SUM(w)` FROM `test`.`cte$mv_d2` `cte$mv_d2` ORDER BY `cte$mv_d2`.`mv$g0`
+SELECT c.id, p.v FROM c JOIN p ON p.id = c.p_id WHERE c.w > 1;
+# rewritten: SELECT `j`.`id` AS `id`, `j`.`v` AS `v` FROM `test`.`j` `j` WHERE (`j`.`w` > 1)
+WITH x AS (SELECT q_id, SUM(w) AS s FROM c GROUP BY q_id) SELECT p.v, x.s FROM p JOIN x ON x.q_id = p.id;
+# rewritten: SELECT `v` AS `v`, `s` AS `s` FROM `test`.`cte`
+# not from the copy
+SELECT p_id, w FROM c;
+# not rewritten
+DELETE FROM p WHERE id = 1;
+SELECT p_id, COUNT(*), SUM(w) FROM c GROUP BY p_id;
+# rewritten: SELECT `agg`.`mv$g0` AS `p_id`, CAST(COALESCE(SUM(`agg`.`mv$count`),0) AS SIGNED) AS `COUNT(*)`, SUM(`agg`.`mv$s1`) AS `SUM(w)` FROM `test`.`agg` `agg` GROUP BY `agg`.`mv$g0`
+SELECT q_id, SUM(w) FROM c GROUP BY q_id;
+# rewritten: SELECT `cte$mv_d2`.`mv$g0` AS `q_id`, `cte$mv_d2`.`mv$s1` AS `SUM(w)` FROM `test`.`cte$mv_d2` `cte$mv_d2` ORDER BY `cte$mv_d2`.`mv$g0`
+SELECT c.id, p.v FROM c JOIN p ON p.id = c.p_id WHERE c.w > 1;
+# rewritten: SELECT `j`.`id` AS `id`, `j`.`v` AS `v` FROM `test`.`j` `j` WHERE (`j`.`w` > 1)
+WITH x AS (SELECT q_id, SUM(w) AS s FROM c GROUP BY q_id) SELECT p.v, x.s FROM p JOIN x ON x.q_id = p.id;
+# rewritten: SELECT `v` AS `v`, `s` AS `s` FROM `test`.`cte`
+# not from the copy
+SELECT p_id, w FROM c;
+# not rewritten
+DROP MATERIALIZED VIEW agg, j, cte;
+DROP TABLE c, p;

@@ -26,6 +26,7 @@ eval CREATE MATERIALIZED VIEW va ENGINE=InnoDB AS $sel_va;
 --let $mview= va
 --let $mview_select= $sel_va
 --source ../include/check.inc
+--let $before= query_get_value(SHOW STATUS LIKE 'Mview_refresh_full_refreshes', Value, 1)
 --echo # the parent of the table
 DELETE FROM p WHERE id = 11;
 --let $mview= vc
@@ -80,6 +81,10 @@ INSERT INTO g VALUES (5, 5);
 --let $mview= va
 --let $mview_select= $sel_va
 --source ../include/check.inc
+--let $after= query_get_value(SHOW STATUS LIKE 'Mview_refresh_full_refreshes', Value, 1)
+--disable_query_log
+eval SELECT $after - $before AS full_refreshes;
+--enable_query_log
 SELECT * FROM vc ORDER BY id;
 DROP MATERIALIZED VIEW vc, vj, va;
 DROP TABLE c, p, g;

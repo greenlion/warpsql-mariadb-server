@@ -263,6 +263,15 @@ std::string serialize(const Mview_def &def)
     put(&rec, 'p', table.pk_columns);
     put(&rec, 'c', table.key_columns);
     put(&rec, 'r', table.ref_columns);
+    if (table.added)
+      put_num(&rec, 'y', 1);
+    if (table.recursive)
+      put_num(&rec, 'l', 1);
+    if (!table.copy_of_table.empty())
+    {
+      put(&rec, 'D', table.copy_of_db);
+      put(&rec, 'O', table.copy_of_table);
+    }
     put(&out, 'T', rec);
   }
   if (def.has_links)
@@ -290,6 +299,17 @@ std::string serialize(const Mview_def &def)
     put(&out, 'M', rec);
   }
   put(&out, 'N', def.state_name);
+  for (const auto &cascade : def.cascades)
+    put(&out, 'c', std::to_string((int) cascade.second) + cascade.first);
+  if (def.tables.back().added)
+  {
+    put(&out, 'f', def.plain_from_sql);
+    put(&out, 'p', def.plain_from_template);
+    put(&out, 'l', def.plain_detail_columns);
+    put(&out, 's', def.plain_detail_select);
+  }
+  if (def.is_copy)
+    put_num(&out, 'o', 1);
   if (!def.owner.empty())
     put(&out, 'O', def.owner);
   if (!def.hidden_views.empty())
@@ -341,6 +361,10 @@ bool deserialize_table(const std::string &record, Mview_table *table)
     case 'p': table->pk_columns.push_back(r.value); break;
     case 'c': table->key_columns.push_back(r.value); break;
     case 'r': table->ref_columns.push_back(r.value); break;
+    case 'y': table->added= r.num(); break;
+    case 'l': table->recursive= r.num(); break;
+    case 'D': table->copy_of_db= r.value; break;
+    case 'O': table->copy_of_table= r.value; break;
     }
   }
   return r.error;
@@ -403,6 +427,16 @@ bool deserialize(const char *str, size_t length, Mview_def *def)
         return true;
       break;
     case 'N': def->state_name= r.value; break;
+    case 'c':
+      if (!r.value.empty())
+        def->cascades[r.value.substr(1)]=
+          (Mview_cascade_use) (r.value[0] - '0');
+      break;
+    case 'f': def->plain_from_sql= r.value; break;
+    case 'p': def->plain_from_template= r.value; break;
+    case 'l': def->plain_detail_columns= r.value; break;
+    case 's': def->plain_detail_select= r.value; break;
+    case 'o': def->is_copy= r.num(); break;
     case 'O': def->owner= r.value; break;
     case 'H': def->hidden_views.push_back(r.value); break;
     case 'Q': def->query_text= r.value; break;
@@ -1499,6 +1533,22 @@ void check_row_key(const TABLE_LIST *tl, const Field_vector &key,
                       what + " (use REFRESH MANUAL)";
 }
 
+/** The conditions that a condition is the AND of */
+void and_parts(Item *cond, std::vector<Item*> *parts)
+{
+  if (!cond)
+    return;
+  if (cond->type() == Item::COND_ITEM &&
+      ((Item_cond*) cond)->functype() == Item_func::COND_AND_FUNC)
+  {
+    List_iterator<Item> it(*((Item_cond*) cond)->argument_list());
+    while (Item *part= it++)
+      and_parts(part, parts);
+    return;
+  }
+  parts->push_back(cond);
+}
+
 /**
   Makes the links of the tables to the root.
 
@@ -1533,21 +1583,6 @@ class Link_builder
 
   static bool is_outer(const TABLE_LIST *tl)
   { return tl->outer_join & (JOIN_TYPE_LEFT | JOIN_TYPE_RIGHT); }
-
-  static void and_parts(Item *cond, std::vector<Item*> *parts)
-  {
-    if (!cond)
-      return;
-    if (cond->type() == Item::COND_ITEM &&
-        ((Item_cond*) cond)->functype() == Item_func::COND_AND_FUNC)
-    {
-      List_iterator<Item> it(*((Item_cond*) cond)->argument_list());
-      while (Item *part= it++)
-        and_parts(part, parts);
-      return;
-    }
-    parts->push_back(cond);
-  }
 
   /** The tables that a match of an operand of an outer join needs: its tables
       that no outer join in it NULL-extends */
@@ -1771,6 +1806,11 @@ bool build_tables(THD *thd, SELECT_LEX *sl, const Mview_analysis &analysis,
     {
       mt.hidden= true;
       def->time_zone_dependent|= hidden->time_zone_dependent;
+      if (hidden->is_copy)
+      {
+        mt.copy_of_db= hidden->tables[0].db;
+        mt.copy_of_table= hidden->tables[0].table;
+      }
     }
     mt.key_kind= instance_row_key(tl, hidden, analysis.is_aggregate, &key);
     if (!analysis.is_aggregate)
@@ -1942,6 +1982,701 @@ bool build_join_view(THD *thd, SELECT_LEX *sl,
   build->column_definitions.push_back(quote(MVIEW_INTERNAL_PREFIX "row_id") +
     " bigint unsigned NOT NULL AUTO_INCREMENT INVISIBLE PRIMARY KEY");
   return false;
+}
+
+/* ------------------------------------------------------------------ */
+/* Foreign keys with referential actions                               */
+/* ------------------------------------------------------------------ */
+
+/*
+  The storage engine deletes and changes the rows of the child table itself:
+  the binary log only has the row of the parent. So a view that reads a child
+  gets the parent as well:
+
+  - A join view gets a LEFT JOIN of the parent (link_parents()) and with it a
+    column with the key of the parent. The rows that a changed parent belongs
+    to are found and computed again like those of any other table of the view.
+    It is not an inner join: that would lose the rows whose foreign key is
+    NULL, or whose parent is missing (foreign_key_checks=0).
+
+  - An aggregate view cannot subtract rows that are gone. It reads a hidden
+    view in the place of the child: a copy of the columns that it needs, which
+    is a join view with the parent (needs_copy()). A join view does so, too,
+    if a change of the child matters to rows of the view that it is not in.
+
+  The parents of a parent follow if their changes cascade through it.
+
+  A deleted row of a table that references itself takes the rows below it with
+  it, at any depth. The view finds them if it is a join view that has the table
+  as its root (Mview_table::recursive). So another view reads a copy of the
+  table, whether it is a table of the query or the parent of one. The same goes
+  for tables that reference each other in a circle.
+*/
+
+/** What is known of a table before the definition is analysed */
+struct Table_facts
+{
+  std::vector<Mview_cascade> cascades;
+  String_vector columns, types;
+  std::set<std::string> invisible;
+  /// Columns that cannot be in a row key, and those that have no index
+  std::set<std::string> no_key, no_index;
+  /// The columns of the keys, without those on prefixes and expressions
+  std::vector<String_vector> unique_keys, indexes;
+};
+typedef std::map<Mview_table_name, Table_facts> Table_facts_map;
+
+/** Limits what foreign keys add to a view: a join has at most 61 tables */
+const size_t MAX_ADDED_TABLES= 24, MAX_LINKED_TABLES= 48;
+
+bool same_column(const std::string &a, const std::string &b)
+{
+  return Lex_ident_column(to_lex(a)).streq(to_lex(b));
+}
+
+bool has_column(const String_vector &columns, const std::string &name)
+{
+  return std::any_of(columns.begin(), columns.end(),
+                     [&](const std::string &column)
+                     { return same_column(column, name); });
+}
+
+bool has_columns(const String_vector &columns, const String_vector &names)
+{
+  return std::all_of(names.begin(), names.end(),
+                     [&](const std::string &name)
+                     { return has_column(columns, name); });
+}
+
+bool has_any_column(const String_vector &columns, const String_vector &names)
+{
+  return std::any_of(names.begin(), names.end(),
+                     [&](const std::string &name)
+                     { return has_column(columns, name); });
+}
+
+/** The foreign keys of an open table that change its rows */
+void read_cascades(THD *thd, const Mview_table_name &name, TABLE *table,
+                   std::vector<Mview_cascade> *cascades)
+{
+  List<FOREIGN_KEY_INFO> foreign_keys;
+  table->file->get_foreign_key_list(thd, &foreign_keys);
+  List_iterator_fast<FOREIGN_KEY_INFO> it(foreign_keys);
+  while (FOREIGN_KEY_INFO *fk= it++)
+  {
+    Mview_cascade cascade;
+    cascade.on_update= fk->update_method >= FK_OPTION_CASCADE;
+    cascade.on_delete= fk->delete_method >= FK_OPTION_CASCADE;
+    if (!cascade.on_update && !cascade.on_delete)
+      continue;
+    cascade.update_sets_null= fk->update_method > FK_OPTION_CASCADE;
+    cascade.delete_sets_null= fk->delete_method > FK_OPTION_CASCADE;
+    cascade.child= name;
+    cascade.parent= {to_std(*fk->referenced_db),
+                     to_std(*fk->referenced_table)};
+    List_iterator_fast<LEX_CSTRING> child(fk->foreign_fields);
+    while (const LEX_CSTRING *column= child++)
+      cascade.child_columns.push_back(to_std(*column));
+    List_iterator_fast<LEX_CSTRING> parent(fk->referenced_fields);
+    while (const LEX_CSTRING *column= parent++)
+      cascade.parent_columns.push_back(to_std(*column));
+    cascades->push_back(cascade);
+  }
+}
+
+/** A statement of its own, to open a table without the stored functions and
+    the tables of the statement that is running */
+class Empty_statement
+{
+  THD *m_thd;
+  LEX *m_saved, m_lex;
+public:
+  explicit Empty_statement(THD *thd) :m_thd(thd), m_saved(thd->lex)
+  {
+    thd->lex= &m_lex;
+    lex_start(thd);
+  }
+  ~Empty_statement()
+  {
+    lex_end(&m_lex);
+    m_thd->lex= m_saved;
+  }
+};
+
+/**
+  Collect the facts of a table and of the tables whose changes cascade to it.
+  There are none of what is not a base table.
+  @retval true  error
+*/
+bool collect_facts(THD *thd, const Mview_table_name &name,
+                   Table_facts_map *facts)
+{
+  if (facts->find(name) != facts->end())
+    return false;
+  const LEX_CSTRING db= to_lex(name.first), table_name= to_lex(name.second);
+  handlerton *hton= NULL;
+  if (!ha_table_exists(thd, &db, &table_name, NULL, &hton, NULL, 0) ||
+      !hton || hton == view_pseudo_hton)
+    return false;
+  TABLE_LIST tl;
+  tl.init_one_table(&db, &table_name, NULL, TL_READ);
+  Empty_statement statement(thd);
+  TABLE *table= open_n_lock_single_table(thd, &tl, TL_READ,
+                                         MYSQL_OPEN_IGNORE_FLUSH);
+  if (!table)
+  {
+    close_thread_tables(thd);
+    thd->release_transactional_locks();
+    if (!thd->is_error() && !thd->killed)
+      return false;
+    if (!thd->is_error())
+      thd->send_kill_message();
+    return true;
+  }
+
+  Table_facts res;
+  read_cascades(thd, name, table, &res.cascades);
+  for (Field **ptr= table->field; *ptr; ptr++)
+  {
+    if ((*ptr)->invisible > INVISIBLE_USER)
+      continue;
+    res.columns.push_back(to_std((*ptr)->field_name));
+    res.types.push_back(column_type(*ptr));
+    if ((*ptr)->invisible)
+      res.invisible.insert(res.columns.back());
+    if ((*ptr)->real_type() == MYSQL_TYPE_FLOAT ||
+        ((*ptr)->flags & BLOB_FLAG))
+      res.no_key.insert(res.columns.back());
+    if (!indexable(Field_vector(1, *ptr)))
+      res.no_index.insert(res.columns.back());
+  }
+  for (uint nr= 0; nr < table->s->keys; nr++)
+  {
+    const KEY *info= table->key_info + nr;
+    if (info->algorithm == HA_KEY_ALG_FULLTEXT ||
+        info->algorithm == HA_KEY_ALG_RTREE ||
+        info->algorithm == HA_KEY_ALG_LONG_HASH || info->without_overlaps ||
+        (info->flags & (HA_FULLTEXT_legacy | HA_SPATIAL_legacy)))
+      continue;
+    String_vector columns;
+    Field_vector fields;
+    for (uint part= 0; part < info->user_defined_key_parts; part++)
+    {
+      const KEY_PART_INFO &key_part= info->key_part[part];
+      const Field *field= table->field[key_part.fieldnr - 1];
+      if (field->invisible > INVISIBLE_USER ||
+          (key_part.key_part_flag & HA_PART_KEY_SEG))
+        break;
+      columns.push_back(to_std(field->field_name));
+      fields.push_back(field);
+    }
+    const bool whole= columns.size() == info->user_defined_key_parts;
+    if (whole && (info->flags & HA_NOSAME))
+      res.unique_keys.push_back(columns);
+    if (whole && indexable(fields))
+      res.indexes.push_back(columns);
+  }
+  trans_commit_stmt(thd);
+  close_thread_tables(thd);
+  thd->release_transactional_locks();
+
+  const std::vector<Mview_cascade> cascades= res.cascades;
+  facts->emplace(name, std::move(res));
+  for (const Mview_cascade &cascade : cascades)
+    if (collect_facts(thd, cascade.parent, facts))
+      return true;
+  return false;
+}
+
+/** Does a foreign key delete rows of the child, or change the columns */
+bool cascade_matters(const Mview_cascade &cascade, const String_vector &columns)
+{
+  return (cascade.on_delete && !cascade.delete_sets_null) ||
+         has_any_column(columns, cascade.child_columns);
+}
+
+/** Do deleted rows of a table delete rows of another one, directly or not */
+bool deletes(const Mview_table_name &parent, const Mview_table_name &child,
+             const Table_facts_map &facts)
+{
+  std::set<Mview_table_name> visited;
+  std::vector<Mview_table_name> queue(1, child);
+  while (!queue.empty())
+  {
+    auto table= facts.find(queue.back());
+    queue.pop_back();
+    if (table == facts.end())
+      continue;
+    for (const Mview_cascade &cascade : table->second.cascades)
+    {
+      if (!cascade.on_delete || cascade.delete_sets_null)
+        continue;
+      if (cascade.parent == parent)
+        return true;
+      if (visited.insert(cascade.parent).second)
+        queue.push_back(cascade.parent);
+    }
+  }
+  return false;
+}
+
+bool deletes_itself(const Mview_table_name &name, const Table_facts_map &facts)
+{
+  return deletes(name, name, facts);
+}
+
+/** The copy of a table that has the columns; NULL if there is none */
+const Mview_def *find_copy(const std::deque<Mview_def> &hidden_views,
+                           const Mview_table_name &name,
+                           const String_vector &columns)
+{
+  for (const Mview_def &def : hidden_views)
+    if (def.is_copy && def.tables[0].db == name.first &&
+        def.tables[0].table == name.second &&
+        has_columns(def.user_columns, columns))
+      return &def;
+  return NULL;
+}
+
+/** Call a function for every column name in an expression that has not been
+    resolved */
+void visit_names(Item *root, const std::function<void(Item_ident*)> &function)
+{
+  visit_items(root, [&](Item *item) -> bool
+  {
+    if (item->type() == Item::FIELD_ITEM || item->type() == Item::REF_ITEM)
+      function(static_cast<Item_ident*>(item));
+    return false;
+  });
+}
+
+/** Call a function for every expression of a select */
+void for_each_expression(SELECT_LEX *sl,
+                         const std::function<void(Item*)> &function)
+{
+  List_iterator_fast<Item> it(sl->item_list);
+  while (Item *item= it++)
+    function(item);
+  if (sl->where)
+    function(sl->where);
+  for_each_join_condition(&sl->top_join_list, [&](Item *cond)
+                          { function(cond); return false; });
+  for (ORDER *group= sl->group_list.first; group; group= group->next)
+    function(*group->item);
+}
+
+/** Is it (or may it be) a column of the table? */
+bool may_be_column_of(const Item_ident *name, const TABLE_LIST *tl)
+{
+  return !name->table_name.str || tl->alias.streq(name->table_name);
+}
+
+/**
+  Must the view read a copy of the table? This is decided before the names
+  are resolved: the copy takes the place of the table. If in doubt, it must.
+
+  @param[out] columns  the columns that the copy needs; empty if there can be
+                       no copy
+*/
+bool needs_copy(SELECT_LEX *sl, TABLE_LIST *tl, const Table_facts_map &facts,
+                String_vector *columns)
+{
+  auto it= facts.find({to_std(tl->db), to_std(tl->table_name)});
+  if (it == facts.end() || it->second.cascades.empty())
+    return false;
+  const Table_facts &table= it->second;
+
+  std::set<std::string> names;          // as the table has them
+  bool all= false;
+  for (TABLE_LIST *other= sl->table_list.first; other; other= other->next_local)
+    for (const TABLE_LIST *nest= other; nest; nest= nest->embedding)
+      all|= nest->natural_join || nest->is_natural_join ||
+            nest->join_using_fields;
+  auto add_name= [&](const Item_ident *name)
+  {
+    if (!may_be_column_of(name, tl))
+      return;
+    if (!name->field_name.str || name->field_name.streq("*"_LEX_CSTRING))
+      all= true;
+    else
+      for (const std::string &column : table.columns)
+        if (name->field_name.streq(to_lex(column)))
+          names.insert(column);
+  };
+  for_each_expression(sl, [&](Item *item) { visit_names(item, add_name); });
+  bool invisible= false;
+  for (const std::string &column : table.columns)
+  {
+    if (table.invisible.count(column))
+      invisible|= names.count(column) != 0;
+    else if (all)
+      names.insert(column);
+    if (names.count(column))
+      columns->push_back(column);
+  }
+
+  bool matters= false;
+  String_vector set_null;               // columns that are set to NULL
+  for (const Mview_cascade &cascade : table.cascades)
+  {
+    matters|= cascade_matters(cascade, *columns);
+    if ((cascade.on_delete && cascade.delete_sets_null) ||
+        (cascade.on_update && cascade.update_sets_null))
+      set_null.insert(set_null.end(), cascade.child_columns.begin(),
+                      cascade.child_columns.end());
+  }
+  bool res= sl->group_list.elements || sl->with_sum_func ||
+            sl->n_sum_items || (sl->options & SELECT_DISTINCT) ||
+            (sl->table_list.elements > 1 && deletes_itself(it->first, facts));
+
+  /* A row that is not in the view may still matter to it. The one that has no
+     match in an outer join and is filtered out: */
+  const bool outer= is_null_supplying(tl);
+  res|= outer && sl->where;
+  auto look= [&](Item *cond, bool own)
+  {
+    std::vector<Item*> parts;
+    and_parts(cond, &parts);
+    for (Item *part : parts)
+    {
+      bool reads= false, reads_null= false;
+      visit_names(part, [&](Item_ident *name)
+      {
+        if (!may_be_column_of(name, tl))
+          return;
+        const std::string column= to_std(name->field_name);
+        reads|= has_column(table.columns, column);
+        /* The one that a NULL lets in: "column = value" does not */
+        if (!has_column(set_null, column))
+          return;
+        bool compared= false;
+        if (part->type() == Item::FUNC_ITEM &&
+            ((Item_func*) part)->functype() == Item_func::EQ_FUNC)
+          for (uint i= 0; i < 2; i++)
+            compared|= ((Item_func*) part)->arguments()[i] == name;
+        reads_null|= !compared;
+      });
+      res|= reads_null || (reads && outer && !own);
+    }
+  };
+  look(sl->where, false);
+  std::function<void(List<TABLE_LIST>*)> look_in=
+    [&](List<TABLE_LIST> *operands)
+  {
+    List_iterator_fast<TABLE_LIST> operand(*operands);
+    while (TABLE_LIST *other= operand++)
+    {
+      if (other->on_expr)
+        look(other->on_expr, other == tl);
+      if (other->nested_join)
+        look_in(&other->nested_join->join_list);
+    }
+  };
+  look_in(&sl->top_join_list);
+
+  if (columns->empty())                 // COUNT(*)
+    for (const std::string &column : table.columns)
+      if (columns->empty() && !table.invisible.count(column))
+        columns->push_back(column);
+  if (all && invisible)
+    columns->clear();                   // * would have the invisible column
+  return matters && res;
+}
+
+/** A copy takes the place of the table: it is in the schema of the view */
+void forget_schema(SELECT_LEX *sl, const TABLE_LIST *tl)
+{
+  for_each_expression(sl, [&](Item *item)
+  {
+    visit_names(item, [&](Item_ident *name)
+    {
+      if (name->db_name.str && name->table_name.str &&
+          tl->alias.streq(name->table_name) && tl->db.streq(name->db_name))
+        name->db_name= Lex_ident_db();
+    });
+  });
+}
+
+/** Is the row of a table joined to its row of the parent anyway? */
+class Parent_finder
+{
+  SELECT_LEX *m_select;
+  std::vector<TABLE_LIST*> m_leaves;
+
+  static bool is_outer(const TABLE_LIST *tl)
+  { return tl->outer_join & (JOIN_TYPE_LEFT | JOIN_TYPE_RIGHT); }
+
+  /** The number of the columns of the foreign key that a condition compares */
+  static int compared(Item *part, const TABLE_LIST *child,
+                      const TABLE_LIST *parent, const Mview_cascade &cascade)
+  {
+    if (part->type() != Item::FUNC_ITEM ||
+        ((Item_func*) part)->functype() != Item_func::EQ_FUNC)
+      return -1;
+    const Field *fields[2];
+    for (uint i= 0; i < 2; i++)
+    {
+      Item *item= ((Item_func*) part)->arguments()[i]->real_item();
+      if (item->type() != Item::FIELD_ITEM)
+        return -1;
+      fields[i]= ((Item_field*) item)->field;
+    }
+    if (fields[0]->table != child->table)
+      std::swap(fields[0], fields[1]);
+    if (fields[0]->table != child->table || fields[1]->table != parent->table)
+      return -1;
+    for (size_t i= 0; i < cascade.child_columns.size(); i++)
+      if (same_column(to_std(fields[0]->field_name),
+                      cascade.child_columns[i]) &&
+          same_column(to_std(fields[1]->field_name),
+                      cascade.parent_columns[i]))
+        return (int) i;
+    return -1;
+  }
+
+  /** The conditions that hold in every row that has a row of the table */
+  void conditions(List<TABLE_LIST> *operands, const TABLE_LIST *child,
+                  bool inner, std::vector<Item*> *parts) const
+  {
+    List_iterator_fast<TABLE_LIST> it(*operands);
+    while (TABLE_LIST *tl= it++)
+    {
+      const bool still_inner= inner && !is_outer(tl);
+      if (still_inner || in_nest(child, tl))
+        and_parts(tl->on_expr, parts);
+      if (tl->nested_join)
+        conditions(&tl->nested_join->join_list, child, still_inner, parts);
+    }
+  }
+
+public:
+  explicit Parent_finder(SELECT_LEX *sl) :m_select(sl)
+  {
+    List_iterator_fast<TABLE_LIST> it(sl->leaf_tables);
+    while (TABLE_LIST *tl= it++)
+      m_leaves.push_back(tl);
+  }
+
+  /** @return the use of the foreign key; REFRESH if it is not joined */
+  Mview_cascade_use find(const Mview_def &def, size_t instance,
+                         const Mview_cascade &cascade) const
+  {
+    const TABLE_LIST *child= m_leaves[instance];
+    std::vector<Item*> known;
+    and_parts(where_condition(m_select), &known);
+    conditions(&m_select->top_join_list, child, true, &known);
+    for (size_t i= 0; i < m_leaves.size(); i++)
+    {
+      const TABLE_LIST *parent= m_leaves[i];
+      const Mview_table &mt= def.tables[i];
+      if (i == instance ||
+          (mt.hidden ? Mview_table_name(mt.copy_of_db, mt.copy_of_table) :
+                       Mview_table_name(mt.db, mt.table)) != cascade.parent)
+        continue;
+      const size_t count= cascade.child_columns.size();
+      std::set<int> found;
+      for (Item *part : known)
+        found.insert(compared(part, child, parent, cascade));
+      found.erase(-1);
+      if (found.size() == count)
+        return mt.hidden ? Mview_cascade_use::COPIED :
+                           Mview_cascade_use::LINKED;
+    }
+    return Mview_cascade_use::REFRESH;
+  }
+};
+
+/** The position of a column of a table; it has the column */
+size_t column_position(const String_vector &columns, const std::string &name)
+{
+  size_t i= 0;
+  while (i < columns.size() - 1 && !same_column(columns[i], name))
+    i++;
+  return i;
+}
+
+/**
+  Join the parents of the foreign keys to a join view, and note for every
+  foreign key what the view does about it.
+
+  The key of an added table is the one that the foreign key references, and
+  the view stores the value that the child has for it: also if there is no
+  parent (yet), which may come and go before the maintenance sees it.
+  @param not_copied  the aliases of tables that would need a copy
+*/
+void link_parents(SELECT_LEX *sl, const std::deque<Mview_def> &hidden_views,
+                  const Table_facts_map &facts,
+                  const std::set<std::string> &not_copied, Mview_def *def,
+                  Mview_build *build)
+{
+  const size_t user_tables= def->tables.size();
+  const Parent_finder finder(sl);
+  /* The table that an added table is the parent of */
+  std::vector<size_t> child_of(user_tables, SIZE_MAX);
+  auto note= [&](const Mview_cascade &cascade, Mview_cascade_use use)
+  {
+    Mview_cascade_use &noted= def->cascades.
+      emplace(cascade.id(), use).first->second;
+    noted= std::max(noted, use);
+  };
+
+  /* The tables that are added are visited, too */
+  for (size_t t= 0; t < def->tables.size(); t++)
+  {
+    const std::string db= def->tables[t].db, name= def->tables[t].table;
+    const std::string alias= def->tables[t].alias;
+    const String_vector needed= def->tables[t].ref_columns;
+    auto table= facts.find({db, name});
+    if (def->tables[t].hidden || table == facts.end())
+      continue;
+
+    /* The same table again: its foreign keys have been followed once */
+    size_t before= child_of[t];
+    while (before != SIZE_MAX && (def->tables[before].db != db ||
+                                  def->tables[before].table != name))
+      before= child_of[before];
+    if (before != SIZE_MAX)
+    {
+      const Mview_key_kind kind= def->tables[before].key_kind;
+      const bool can_repeat= before == def->root &&
+                             (kind == Mview_key_kind::PRIMARY ||
+                              kind == Mview_key_kind::UNIQUE) &&
+                             def->tables[before].pk_columns.size() ==
+                             def->tables[t].pk_columns.size() &&
+                             has_columns(def->tables[t].pk_columns,
+                                         def->tables[before].pk_columns);
+      for (const Mview_cascade &cascade : table->second.cascades)
+      {
+        if (has_any_column(needed, cascade.child_columns))
+          note(cascade, Mview_cascade_use::REFRESH);
+        else if (cascade_matters(cascade, needed))
+        {
+          if (can_repeat)
+            def->tables[t].recursive= true;
+          else
+            note(cascade, Mview_cascade_use::REFRESH);
+        }
+      }
+      continue;
+    }
+
+    for (const Mview_cascade &cascade : table->second.cascades)
+    {
+      if (!cascade_matters(cascade, needed))
+      {
+        note(cascade, Mview_cascade_use::IRRELEVANT);
+        continue;
+      }
+      auto parent= facts.find(cascade.parent);
+      if (parent == facts.end())
+        continue;
+      if (def->is_aggregate || not_copied.count(alias))
+      {
+        note(cascade, Mview_cascade_use::REFRESH);
+        continue;
+      }
+      const Mview_cascade_use joined= t < user_tables ?
+        finder.find(*def, t, cascade) : Mview_cascade_use::REFRESH;
+      if (joined != Mview_cascade_use::REFRESH)
+      {
+        note(cascade, joined);
+        continue;
+      }
+      /* Not if the root is in the same circle: that works without a copy */
+      const Mview_table &root= def->tables[def->root];
+      const Mview_def *copy= NULL;
+      if (deletes_itself(cascade.parent, facts) &&
+          !deletes({root.db, root.table}, cascade.parent, facts))
+        copy= find_copy(hidden_views, cascade.parent, cascade.parent_columns);
+      /* The join must not multiply rows */
+      const Table_facts &info= parent->second;
+      const bool unique=
+        std::any_of(info.unique_keys.begin(), info.unique_keys.end(),
+                    [&](const String_vector &key)
+                    { return has_columns(cascade.parent_columns, key); });
+      const size_t nr= def->tables.size();
+      if (!unique || has_any_column({info.no_key.begin(), info.no_key.end()},
+                                    cascade.parent_columns) ||
+          !has_columns(info.columns, cascade.parent_columns) ||
+          !has_columns(table->second.columns, cascade.child_columns) || nr >= MAX_LINKED_TABLES ||
+          nr - user_tables >= MAX_ADDED_TABLES)
+      {
+        note(cascade, Mview_cascade_use::REFRESH);
+        continue;
+      }
+      note(cascade, copy ? Mview_cascade_use::COPIED :
+                           Mview_cascade_use::LINKED);
+
+      const std::string number= std::to_string(nr);
+      Mview_table mt;
+      mt.db= copy ? copy->db : cascade.parent.first;
+      mt.table= copy ? copy->name : cascade.parent.second;
+      if (copy)
+      {
+        mt.hidden= true;
+        mt.copy_of_db= cascade.parent.first;
+        mt.copy_of_table= cascade.parent.second;
+      }
+      mt.alias= MVIEW_INTERNAL_PREFIX "parent" + number;
+      mt.key_kind= Mview_key_kind::UNIQUE;
+      mt.null_supplying= true;
+      mt.added= true;
+      mt.depends= def->tables[t].depends;
+      mt.depends.push_back((unsigned) t);
+      std::string on;
+      for (size_t i= 0; i < cascade.child_columns.size(); i++)
+      {
+        mt.pk_columns.push_back(info.columns[
+          column_position(info.columns, cascade.parent_columns[i])]);
+        /* The view stores them: their changes matter now */
+        if ((t >= user_tables || def->is_copy) &&
+            !has_column(def->tables[t].ref_columns, cascade.child_columns[i]))
+          def->tables[t].ref_columns.push_back(cascade.child_columns[i]);
+        on+= (i ? " AND " : "") + quote(mt.alias) + "." +
+             quote(cascade.parent_columns[i]) + " = " + quote(alias) + "." +
+             quote(cascade.child_columns[i]);
+      }
+      mt.ref_columns= mt.pk_columns;
+      if (nr == user_tables)
+      {
+        def->plain_from_sql= def->from_sql;
+        def->plain_from_template= def->from_template;
+        def->plain_detail_columns= def->detail_columns;
+        def->plain_detail_select= def->detail_select;
+        for (std::string *from : {&def->from_sql, &def->from_template})
+          *from= "FROM (" + from->substr(strlen("FROM ")) + ")";
+      }
+      on= " AS " + quote(mt.alias) + " ON " + on;
+      def->from_sql+= " LEFT JOIN " + qualified(mt.db, mt.table) + on;
+      def->from_template+= " LEFT JOIN `" MVIEW_INTERNAL_PREFIX "source$" +
+                           number + "`" + on;
+      std::string index;
+      for (size_t part= 0; part < mt.pk_columns.size(); part++)
+      {
+        const size_t child= column_position(table->second.columns,
+                                            cascade.child_columns[part]);
+        mt.key_columns.push_back(MVIEW_INTERNAL_PREFIX "pk" + number + "_" +
+                                 std::to_string(part));
+        const std::string column= quote(mt.key_columns.back());
+        build->column_definitions.
+          push_back(column_definition(mt.key_columns.back(),
+                                      table->second.types[child], true));
+        def->detail_columns+= ", " + column;
+        def->detail_select+= ", " + quote(alias) + "." +
+                             quote(cascade.child_columns[part]) + " AS " +
+                             column;
+        index+= (part ? ", " : "") + column;
+      }
+      if (!has_any_column({table->second.no_index.begin(),
+                           table->second.no_index.end()},
+                          cascade.child_columns))
+        build->index_definitions.
+          push_back("KEY " + quote(MVIEW_INTERNAL_PREFIX "ix_pk" + number) +
+                    " (" + index + ")");
+      def->tables.push_back(mt);
+      child_of.push_back(t);
+    }
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -2502,6 +3237,8 @@ public:
 */
 bool analyse_definition(THD *thd, const Mview_block &block,
                         const std::deque<Mview_def> &hidden_views,
+                        const Table_facts_map &facts,
+                        const std::set<std::string> &not_copied,
                         Mview_def *def, Mview_build *build)
 {
   LEX *lex= thd->lex;
@@ -2538,6 +3275,8 @@ bool analyse_definition(THD *thd, const Mview_block &block,
            (analysis.is_aggregate ?
             build_aggregate_view(thd, sl, analysis.group_items, def, build) :
             build_join_view(thd, sl, hidden_views, def, build));
+      if (!res)
+        link_parents(sl, hidden_views, facts, not_copied, def, build);
     }
   }
   res|= thd->is_error();
@@ -2749,6 +3488,175 @@ bool create_tables(THD *thd, const Mview_def &def, const Mview_build &build)
   return session.end(res);
 }
 
+/**
+  Make a copy of the columns of a table that the definition needs, or find the
+  one that there is.
+
+  @param reader     what reads it: any table reference
+  @param def        the common parts of the definition
+  @param can_add    there is a name for another hidden view
+  @param[out] copy  the copy; NULL if it would not help
+  @retval true  error
+*/
+bool add_copy(THD *thd, TABLE_LIST *reader, const Mview_table_name &name,
+              const String_vector &columns, const Table_facts_map &facts,
+              Mview_def def, bool can_add,
+              std::deque<Mview_def> *defs, String_vector *definitions,
+              const Mview_def **copy)
+{
+  std::string sql;
+  for (const std::string &column : columns)
+    sql+= (sql.empty() ? "SELECT " : ", ") + quote(column);
+  sql+= " FROM " + qualified(name.first, name.second);
+  def.is_copy= true;
+
+  Mview_build build;
+  bool res= true;
+  if (mview_parse(thd, sql.data(), sql.size(), false, [&](LEX *lex)
+      {
+        const Mview_block block= {&lex->unit, reader, {}};
+        res= analyse_definition(thd, block, *defs, facts, {}, &def, &build);
+      }) || res)
+  {
+    if (thd->killed)
+    {
+      if (!thd->is_error())
+        thd->send_kill_message();
+      return true;
+    }
+    thd->clear_error();
+    return false;
+  }
+  if (!def.manual_only.empty() ||
+      std::none_of(def.cascades.begin(), def.cascades.end(),
+                   [](const std::pair<const std::string, Mview_cascade_use> &c)
+                   { return c.second == Mview_cascade_use::LINKED ||
+                            c.second == Mview_cascade_use::COPIED; }))
+    return false;
+  for (size_t i= 0; i < defs->size(); i++)
+  {
+    if ((*defs)[i].is_copy && (*definitions)[i] == def.definition)
+    {
+      *copy= &(*defs)[i];
+      return false;
+    }
+  }
+  if (!can_add)
+    return false;
+
+  /* What is joined to the table is joined to the copy */
+  const Table_facts &table= facts.at(name);
+  size_t number= 0;
+  for (const String_vector &index : table.indexes)
+  {
+    if (!has_columns(columns, index) || index == def.tables[0].pk_columns ||
+        number == 32)
+      continue;
+    std::string list;
+    for (const std::string &column : index)
+      list+= (list.empty() ? "" : ", ") + quote(column);
+    build.index_definitions.
+      push_back("KEY " + quote(MVIEW_INTERNAL_PREFIX "ix_c" +
+                               std::to_string(number++)) + " (" + list + ")");
+  }
+  if (table_exists(thd, to_lex(def.db), to_lex(def.name)))
+  {
+    my_error(ER_TABLE_EXISTS_ERROR, MYF(0), def.name.c_str());
+    return true;
+  }
+  res= create_tables(thd, def, build);
+  /* Also when it failed: the table may be there */
+  defs->push_back(def);
+  definitions->push_back(def.definition);
+  *copy= &defs->back();
+  return res;
+}
+
+/**
+  Make the copies of the parents of a table that delete rows of themselves,
+  see link_parents().
+  @param columns  the columns of the table that matter
+  @param next     gives the common parts of the definition of a hidden view;
+                  false if there can be no more
+  @retval true  error
+*/
+bool add_parent_copies(THD *thd, TABLE_LIST *reader,
+                       const Mview_table_name &name,
+                       const String_vector &columns,
+                       const Table_facts_map &facts,
+                       const std::function<bool(Mview_def*)> &next,
+                       std::deque<Mview_def> *defs, String_vector *definitions)
+{
+  std::set<Mview_table_name> visited= {name};
+  std::vector<std::pair<Mview_table_name, String_vector>> queue=
+    {{name, columns}};
+  while (!queue.empty())
+  {
+    const auto child= queue.back();
+    queue.pop_back();
+    auto table= facts.find(child.first);
+    if (table == facts.end())
+      continue;
+    for (const Mview_cascade &cascade : table->second.cascades)
+    {
+      if (!cascade_matters(cascade, child.second) || cascade.parent == name)
+        continue;
+      if (!deletes_itself(cascade.parent, facts) ||
+          deletes(name, cascade.parent, facts))
+      {
+        if (visited.insert(cascade.parent).second)
+          queue.push_back({cascade.parent, cascade.parent_columns});
+        continue;
+      }
+      if (find_copy(*defs, cascade.parent, cascade.parent_columns))
+        continue;
+      if (add_parent_copies(thd, reader, cascade.parent,
+                            cascade.parent_columns, facts, next, defs,
+                            definitions))
+        return true;
+      Mview_def def;
+      const Mview_def *copy;
+      const bool can_add= next(&def);
+      if (add_copy(thd, reader, cascade.parent, cascade.parent_columns, facts,
+                   def, can_add, defs, definitions, &copy))
+        return true;
+    }
+  }
+  return false;
+}
+
+/**
+  Leave out the copies of tables that do not exist any more, if they were only
+  read as the parents of foreign keys: these were dropped before the tables.
+  @param defs  the views of one tree, the view itself last
+  @param lost  the names of the copies
+*/
+void drop_lost_copies(const std::vector<Mview_def*> &defs,
+                      const std::set<std::string> &lost)
+{
+  for (const std::string &name : lost)
+  {
+    bool needed= false;
+    for (const Mview_def *def : defs)
+      for (const Mview_table &mt : def->tables)
+        needed|= mt.hidden && !mt.added && mt.table == name;
+    if (needed)
+      continue;
+    for (Mview_def *def : defs)
+    {
+      if (std::any_of(def->tables.begin(), def->tables.end(),
+                      [&](const Mview_table &mt)
+                      { return mt.hidden && mt.table == name; }))
+        def->drop_added_tables();
+      if (def->name == name)
+        def->problem.clear();
+    }
+    String_vector &hidden= defs.back()->hidden_views;
+    hidden.erase(std::remove(hidden.begin(), hidden.end(), name),
+                 hidden.end());
+  }
+}
+
 /** Put the definitions of the hidden views in the place of their tables */
 void expand_definition(const std::deque<Mview_def> &hidden_views,
                        Mview_def *def)
@@ -2756,11 +3664,23 @@ void expand_definition(const std::deque<Mview_def> &hidden_views,
   for (const Mview_def &hidden : hidden_views)
   {
     const std::string table= qualified(hidden.db, hidden.name);
-    const std::string text= "(" + hidden.definition + ")";
+    std::string text= "(" + hidden.definition + ")", alias;
+    if (hidden.is_copy)
+    {
+      /* As the user wrote it. The alias is printed if it is another name */
+      const Mview_table &base= hidden.tables[0];
+      text= qualified(base.db, base.table);
+      alias= " " + quote(base.table);
+    }
     size_t at= 0;
     while ((at= def->definition.find(table, at)) != std::string::npos)
     {
-      def->definition.replace(at, table.size(), text);
+      size_t length= table.size();
+      if (!alias.empty() &&
+          !def->definition.compare(at + length, alias.size(), alias) &&
+          def->definition.compare(at + length + alias.size(), 1, "`"))
+        length+= alias.size();
+      def->definition.replace(at, length, text);
       at+= text.size();
     }
   }
@@ -2828,34 +3748,68 @@ bool create_mview(THD *thd, TABLE_LIST *view, const LEX_CSTRING &engine,
   else
     common.engine= to_std(*hton_name(ha_default_handlerton(thd)));
 
-  /* The names of the hidden views: as many as there may be */
-  String_vector hidden_names;
-  for (size_t i= 1; i < blocks.size(); i++)
-  {
-    hidden_names.push_back(name + (MVIEW_HIDDEN_SUFFIX + std::to_string(i)));
-    if (state_table_name(hidden_names.back()).empty())
-    {
-      my_error(ER_TOO_LONG_IDENT, MYF(0), hidden_names.back().c_str());
-      DBUG_RETURN(true);
-    }
-  }
-
-  /* The base tables do not change until the views are filled */
+  /*
+    The base tables do not change until the views are filled. Which parents of
+    foreign keys belong to them is only certain when the tables are locked.
+  */
+  String_vector hidden_names;           // as many hidden views as there may be
+  Table_facts_map facts;
   Mview_locks locks(thd);
+  std::set<Mview_table_name> locked;
   locks.add_view(db, name);
-  for (const std::string &hidden : hidden_names)
-    locks.add_view(db, hidden.c_str());
-  for (const Mview_block &block : blocks)
+  for (bool more= true; more; )
   {
-    for (TABLE_LIST *tl= block.unit->first_select()->table_list.first; tl;
-         tl= tl->next_local)
+    size_t hidden_views= blocks.size() - 1;
+    facts.clear();
+    more= locked.empty();
+    for (const Mview_block &block : blocks)
     {
-      if (!tl->derived)
-        locks.add_read_only(tl->db.str, tl->table_name.str);
+      for (TABLE_LIST *tl= block.unit->first_select()->table_list.first; tl;
+           tl= tl->next_local)
+      {
+        if (tl->derived)
+          continue;
+        const Mview_table_name base(to_std(tl->db), to_std(tl->table_name));
+        if (collect_facts(thd, base, &facts))
+          DBUG_RETURN(true);
+        auto it= facts.find(base);
+        if (it != facts.end() && !it->second.cascades.empty())
+          hidden_views++;
+        if (locked.insert(base).second)
+        {
+          locks.add_read_only(tl->db.str, tl->table_name.str);
+          more= true;
+        }
+      }
     }
+    for (const auto &table : facts)
+    {
+      hidden_views+= deletes_itself(table.first, facts);
+      if (locked.insert(table.first).second)
+      {
+        locks.add_read_only(table.first.first.c_str(),
+                            table.first.second.c_str());
+        more= true;
+      }
+    }
+    while (hidden_names.size() < hidden_views)
+    {
+      const std::string hidden= name + (MVIEW_HIDDEN_SUFFIX +
+                                std::to_string(hidden_names.size() + 1));
+      if (state_table_name(hidden).empty())
+      {
+        if (hidden_names.size() >= blocks.size() - 1)
+          break;                        // without copies of tables
+        my_error(ER_TOO_LONG_IDENT, MYF(0), hidden.c_str());
+        DBUG_RETURN(true);
+      }
+      hidden_names.push_back(hidden);
+      locks.add_view(db, hidden.c_str());
+      more= true;
+    }
+    if (more && locks.lock())
+      DBUG_RETURN(true);
   }
-  if (locks.lock())
-    DBUG_RETURN(true);
 
   if (table_exists(thd, view->db, view->table_name))
   {
@@ -2880,11 +3834,65 @@ bool create_mview(THD *thd, TABLE_LIST *view, const LEX_CSTRING &engine,
     {
       Mview_def def= common;
       Mview_build build;
-      def.name= block.reader ? hidden_names[defs.size()] : name;
       if (block.reader)
         def.owner= name;
       tables.set_block(block);
-      if ((res= analyse_definition(thd, block, defs, &def, &build) ||
+      std::set<std::string> not_copied;
+      /* The names that this block and those after it need for themselves */
+      const size_t reserved= blocks.size() - 1 - (&block - blocks.data());
+      auto next_hidden= [&](Mview_def *table)
+      {
+        const bool can_add= defs.size() + reserved < hidden_names.size();
+        *table= common;
+        if (can_add)
+          table->name= hidden_names[defs.size()];
+        table->owner= name;
+        return can_add;
+      };
+      /* First the tables that others may need a copy of as well */
+      std::vector<TABLE_LIST*> base_tables;
+      for (TABLE_LIST *tl= block.unit->first_select()->table_list.first; tl;
+           tl= tl->next_local)
+        if (!tl->derived && !find_hidden_view(defs, tl))
+          base_tables.push_back(tl);
+      std::stable_partition(base_tables.begin(), base_tables.end(),
+        [&](const TABLE_LIST *tl)
+        {
+          return deletes_itself({to_std(tl->db), to_std(tl->table_name)},
+                                facts);
+        });
+      for (TABLE_LIST *tl : base_tables)
+      {
+        String_vector columns;
+        const Mview_table_name base(to_std(tl->db), to_std(tl->table_name));
+        const bool wanted= needs_copy(block.unit->first_select(), tl, facts,
+                                      &columns);
+        if ((res= res || add_parent_copies(thd, tl, base, columns, facts,
+                                           next_hidden, &defs, &definitions)))
+          break;
+        if (!wanted)
+          continue;
+        const Mview_def *copy= NULL;
+        if (!columns.empty())
+        {
+          Mview_def table;
+          const bool can_add= next_hidden(&table);
+          res= add_copy(thd, tl, base, columns, facts, table, can_add, &defs,
+                        &definitions, &copy);
+        }
+        if (copy)
+        {
+          forget_schema(block.unit->first_select(), tl);
+          res= res || !tables.set_hidden_view(tl, *copy);
+        }
+        else
+          not_copied.insert(to_std(tl->alias));
+      }
+      if (res)
+        break;
+      def.name= block.reader ? hidden_names[defs.size()] : name;
+      if ((res= analyse_definition(thd, block, defs, facts, not_copied, &def,
+                                   &build) ||
                 check_maintainable(thd, mode, def)))
         break;
       const std::string definition= def.definition;
@@ -2893,7 +3901,7 @@ bool create_mview(THD *thd, TABLE_LIST *view, const LEX_CSTRING &engine,
         /* The same query again, a common table expression mostly */
         size_t same= 0;
         while (same < defs.size() &&
-               (definitions[same] != definition ||
+               (defs[same].is_copy || definitions[same] != definition ||
                 defs[same].user_columns != def.user_columns))
           same++;
         if (same < defs.size())
@@ -2905,11 +3913,18 @@ bool create_mview(THD *thd, TABLE_LIST *view, const LEX_CSTRING &engine,
       }
       else if (!defs.empty())
       {
+        bool rewrite_text= false;
         for (const Mview_def &hidden : defs)
+        {
           def.hidden_views.push_back(hidden.name);
-        def.query_text= to_std(lex->create_view->select);
-        def.query_db= to_std(thd->db);
-        def.query_settings= mview_query_settings(thd);
+          rewrite_text|= !hidden.is_copy;
+        }
+        if (rewrite_text)
+        {
+          def.query_text= to_std(lex->create_view->select);
+          def.query_db= to_std(thd->db);
+          def.query_settings= mview_query_settings(thd);
+        }
       }
       for (const std::string *table : {&def.name, &def.state_name})
       {
@@ -3113,24 +4128,7 @@ bool describe_table(THD *thd, const Mview_table_name &name,
     if (field->maybe_null())
       base.null_bits[i / 8]|= (uchar) (1 << (i % 8));
   }
-  List<FOREIGN_KEY_INFO> foreign_keys;
-  table->file->get_foreign_key_list(thd, &foreign_keys);
-  List_iterator_fast<FOREIGN_KEY_INFO> it(foreign_keys);
-  while (const FOREIGN_KEY_INFO *fk= it++)
-  {
-    Mview_cascade cascade;
-    cascade.on_update= fk->update_method >= FK_OPTION_CASCADE;
-    cascade.on_delete= fk->delete_method >= FK_OPTION_CASCADE;
-    if (!cascade.on_update && !cascade.on_delete)
-      continue;
-    cascade.parent= {to_std(*fk->referenced_db),
-                     to_std(*fk->referenced_table)};
-    List_iterator_fast<LEX_CSTRING>
-      columns(const_cast<FOREIGN_KEY_INFO*>(fk)->referenced_fields);
-    while (const LEX_CSTRING *column= columns++)
-      cascade.parent_columns.push_back(to_std(*column));
-    base.cascades.push_back(cascade);
-  }
+  read_cascades(thd, name, table, &base.cascades);
   trans_commit_stmt(thd);
   close_thread_tables(thd);
 
@@ -3168,6 +4166,51 @@ bool find_columns(const Mview_base_table &base, const String_vector &names,
 /* ------------------------------------------------------------------ */
 /* The interface to the server                                         */
 /* ------------------------------------------------------------------ */
+
+std::string Mview_cascade::id() const
+{
+  std::string res= qualified(child.first, child.second);
+  for (const std::string &column : child_columns)
+    res+= " " + quote(column);
+  res+= " " + qualified(parent.first, parent.second);
+  for (const std::string &column : parent_columns)
+    res+= " " + quote(column);
+  return res + (on_delete ? delete_sets_null ? " dn" : " dc" : "") +
+         (on_update ? update_sets_null ? " un" : " uc" : "");
+}
+
+void Mview_def::drop_added_tables()
+{
+  if (!tables.back().added)
+    return;
+  while (tables.back().added)
+    tables.pop_back();
+  from_sql= plain_from_sql;
+  from_template= plain_from_template;
+  detail_columns= plain_detail_columns;
+  detail_select= plain_detail_select;
+  cascades.clear();
+}
+
+Mview_def mview_query_definition(const Mview_def &def)
+{
+  Mview_def res= def;
+  res.drop_added_tables();
+  for (Mview_table &mt : res.tables)
+  {
+    if (mt.copy_of_table.empty())
+      continue;
+    const std::string copy= qualified(mt.db, mt.table);
+    const std::string base= qualified(mt.copy_of_db, mt.copy_of_table);
+    for (size_t at= 0; (at= res.from_sql.find(copy, at)) != std::string::npos;
+         at+= base.size())
+      res.from_sql.replace(at, copy.size(), base);
+    mt.db= mt.copy_of_db;
+    mt.table= mt.copy_of_table;
+    mt.hidden= false;
+  }
+  return res;
+}
 
 void mview_registry_changed()
 {
@@ -3247,26 +4290,59 @@ bool mview_load_all(THD *thd, std::vector<Mview_def> *views,
       views->push_back(def);
       continue;
     }
+    bool lost_parent= false;
     for (Mview_table &mt : def.tables)
     {
       const Mview_table_name base_table_name(mt.db, mt.table);
       if (describe_table(thd, base_table_name, tables, &def.problem))
         DBUG_RETURN(true);
       if (!def.problem.empty())
+      {
+        lost_parent= mt.added;
         break;
+      }
       const Mview_base_table &base= tables->at(base_table_name);
       if (find_columns(base, mt.pk_columns, &mt.pk_ordinals) ||
           find_columns(base, mt.ref_columns, &mt.ref_ordinals))
       {
         def.problem= "a column of " + mt.db + "." + mt.table +
                      " does not exist any more";
+        lost_parent= mt.added;
         break;
       }
       for (unsigned i : mt.pk_ordinals)
         mt.key_nullable|= (base.null_bits[i / 8] >> (i % 8)) & 1;
     }
+    if (lost_parent)
+    {
+      /* The foreign key was dropped before it, and the query of the view does
+         not need it */
+      def.problem.clear();
+      def.drop_added_tables();
+    }
     views->push_back(def);
   }
+  /* A copy of a table that was dropped, see drop_lost_copies() */
+  std::map<Mview_table_name, std::vector<Mview_def*>> trees;
+  std::map<Mview_table_name, std::set<std::string>> lost;
+  for (Mview_def &def : *views)
+  {
+    if (def.owner.empty())
+      continue;
+    trees[{def.db, def.owner}].push_back(&def);
+    if (def.is_copy && !def.problem.empty())
+      lost[{def.db, def.owner}].insert(def.name);
+  }
+  if (!lost.empty())
+    for (Mview_def &def : *views)
+    {
+      auto tree= lost.find({def.db, def.name});
+      if (tree == lost.end())
+        continue;
+      std::vector<Mview_def*> &defs= trees[tree->first];
+      defs.push_back(&def);
+      drop_lost_copies(defs, tree->second);
+    }
   DBUG_RETURN(false);
 }
 
@@ -3626,11 +4702,47 @@ bool Sql_cmd_refresh_mview::execute(THD *thd)
         DBUG_RETURN(true);
     }
   }
+  /* Parents of foreign keys that do not exist any more are left out */
+  std::vector<Mview_def> fill= defs;
+  std::vector<Mview_def*> tree;
+  std::set<std::string> lost_copies;
+  for (Mview_def &def : fill)
+  {
+    Table_facts_map facts;
+    bool lost= false;
+    tree.push_back(&def);
+    if (def.is_copy)
+    {
+      const Mview_table &mt= def.tables[0];
+      if (collect_facts(thd, {mt.db, mt.table}, &facts))
+        DBUG_RETURN(true);
+      auto it= facts.find({mt.db, mt.table});
+      if (it == facts.end() ||
+          !has_columns(it->second.columns, mt.ref_columns))
+        lost_copies.insert(def.name);
+    }
+    for (const Mview_table &mt : def.tables)
+    {
+      if (!mt.added)
+        continue;
+      if (collect_facts(thd, {mt.db, mt.table}, &facts))
+        DBUG_RETURN(true);
+      auto it= facts.find({mt.db, mt.table});
+      lost|= it == facts.end() ||
+             !has_columns(it->second.columns, mt.ref_columns);
+    }
+    if (lost)
+      def.drop_added_tables();
+  }
+  drop_lost_copies(tree, lost_copies);
   {
     Internal_session session(thd);
     bool res= false;
-    for (const Mview_def &def : defs)
-      res= res || populate(&session, def, false);
+    const String_vector &hidden= fill.back().hidden_views;
+    for (const Mview_def &def : fill)
+      if (&def == &fill.back() ||
+          std::find(hidden.begin(), hidden.end(), def.name) != hidden.end())
+        res= res || populate(&session, def, false);
     if (session.end(res))
       DBUG_RETURN(true);
   }

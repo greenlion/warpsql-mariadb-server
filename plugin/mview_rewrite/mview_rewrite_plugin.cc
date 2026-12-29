@@ -313,13 +313,18 @@ add_text_view(const Mview_def &def,
   }
   for (const Mview_def *member : members)
   {
+    if (member->is_copy)
+      continue;
     view.time_zone_dependent|= member->time_zone_dependent;
     for (const Mview_table &table : member->tables)
     {
-      if (table.hidden)
+      const bool copy= !table.copy_of_table.empty();
+      if (table.added || (table.hidden && !copy))
         continue;
-      view.tables.insert({table.db, table.table});
-      registry->intern(table.db + "." + table.table);
+      const std::string &table_db= copy ? table.copy_of_db : table.db;
+      const std::string &name= copy ? table.copy_of_table : table.table;
+      view.tables.insert({table_db, name});
+      registry->intern(table_db + "." + name);
     }
   }
   registry->text_views.push_back(std::move(view));
@@ -353,12 +358,13 @@ static std::shared_ptr<Registry> load_registry(THD *thd)
   std::map<std::pair<std::string, std::string>, const Mview_def*> by_name;
   for (const Mview_def &def : defs)
     by_name[{def.db, def.name}]= &def;
-  for (const Mview_def &def : defs)
+  for (const Mview_def &stored : defs)
   {
-    if (def.unfilled || !def.problem.empty())
+    if (stored.unfilled || !stored.problem.empty() || stored.is_copy)
       continue;
-    if (!def.hidden_views.empty())
-      add_text_view(def, by_name, registry.get());
+    if (!stored.hidden_views.empty())
+      add_text_view(stored, by_name, registry.get());
+    const Mview_def def= mview_query_definition(stored);
     if (std::any_of(def.tables.begin(), def.tables.end(),
                     [](const Mview_table &table) { return table.hidden; }))
       continue;

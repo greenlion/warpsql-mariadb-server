@@ -1,0 +1,198 @@
+--source include/have_innodb.inc
+--source include/have_binlog_format_row.inc
+call mtr.add_suppression("MVIEW_REFRESH");
+--echo #
+--echo # The parents of foreign keys with CASCADE and SET NULL are joined to the
+--echo # materialized view, which is not refreshed completely when they change
+--echo #
+CREATE TABLE g (id INT PRIMARY KEY, n INT) ENGINE=InnoDB;
+CREATE TABLE p (id INT PRIMARY KEY, g_id INT, code VARCHAR(5) UNIQUE, v INT, FOREIGN KEY (g_id) REFERENCES g (id) ON DELETE CASCADE ON UPDATE CASCADE) ENGINE=InnoDB;
+CREATE TABLE c (id INT PRIMARY KEY, p_id INT, w INT, FOREIGN KEY (p_id) REFERENCES p (id) ON DELETE CASCADE ON UPDATE CASCADE) ENGINE=InnoDB;
+CREATE TABLE s (id INT PRIMARY KEY, p_id INT, w INT, CONSTRAINT s_p FOREIGN KEY (p_id) REFERENCES p (id) ON DELETE SET NULL ON UPDATE SET NULL) ENGINE=InnoDB;
+--echo # no primary key, and a key that is not the primary key of the parent
+CREATE TABLE u (pc VARCHAR(5), w INT, FOREIGN KEY (pc) REFERENCES p (code) ON DELETE CASCADE ON UPDATE CASCADE) ENGINE=InnoDB;
+--echo # a table that references itself
+CREATE TABLE t (id INT PRIMARY KEY, boss INT, w INT, FOREIGN KEY (boss) REFERENCES t (id) ON DELETE CASCADE) ENGINE=InnoDB;
+CREATE TABLE l (id INT PRIMARY KEY, t_id INT, w INT, FOREIGN KEY (t_id) REFERENCES t (id) ON DELETE CASCADE) ENGINE=InnoDB;
+--echo # tables that reference each other
+CREATE TABLE a (id INT PRIMARY KEY, b_id INT) ENGINE=InnoDB;
+CREATE TABLE b (id INT PRIMARY KEY, a_id INT, w INT, FOREIGN KEY (a_id) REFERENCES a (id) ON DELETE CASCADE) ENGINE=InnoDB;
+ALTER TABLE a ADD CONSTRAINT a_b FOREIGN KEY (b_id) REFERENCES b (id) ON DELETE CASCADE;
+CREATE TABLE x (id INT PRIMARY KEY, k INT) ENGINE=InnoDB;
+INSERT INTO g VALUES (1, 1), (2, 2), (3, 3);
+INSERT INTO p VALUES (10, 1, 'a', 1), (11, 1, 'b', 2), (20, 2, 'c', 3), (30, 3, 'd', 4), (40, NULL, 'e', 5);
+INSERT INTO c VALUES (100, 10, 1), (101, 10, 2), (110, 11, 3), (200, 20, 4), (300, 30, 5), (400, 40, 6), (500, NULL, 7);
+INSERT INTO s SELECT * FROM c;
+INSERT INTO u VALUES ('a', 1), ('a', 1), ('b', 2), ('c', 3), ('d', 4), (NULL, 5);
+INSERT INTO t VALUES (1, NULL, 1), (2, 1, 1), (3, 2, 2), (4, 3, 2), (5, 4, 1), (6, 1, 3), (7, NULL, 3), (8, 7, 1);
+INSERT INTO l VALUES (1, 1, 1), (4, 4, 1), (5, 5, 2), (6, 6, 1), (8, 8, 2), (9, NULL, 2);
+INSERT INTO a VALUES (1, NULL);
+INSERT INTO b VALUES (1, 1, 1), (2, NULL, 2);
+INSERT INTO a VALUES (2, 1), (3, 2);
+INSERT INTO b VALUES (3, 2, 1), (4, 3, 2);
+INSERT INTO x VALUES (0, 1), (10, 1), (11, 2), (20, 2), (21, 3), (30, 3);
+--echo # an orphan is a row of the view, too
+SET foreign_key_checks= 0;
+INSERT INTO c VALUES (900, 99, 9);
+SET foreign_key_checks= 1;
+
+--let $i= 1
+while ($i < 23)
+{
+  --source ../include/foreign_key_query.inc
+  eval CREATE MATERIALIZED VIEW v$i ENGINE=InnoDB REFRESH SYNCHRONOUS AS $q;
+  inc $i;
+}
+--echo # the join and the copy of a table are not shown
+SHOW CREATE MATERIALIZED VIEW v1;
+SHOW CREATE MATERIALIZED VIEW v2;
+SHOW CREATE MATERIALIZED VIEW v15;
+SHOW COLUMNS FROM v1;
+SELECT table_name FROM information_schema.tables WHERE table_schema = 'test' AND table_name LIKE 'v%$mv\_d_' ORDER BY table_name;
+--source ../include/wait.inc
+--let $before= query_get_value(SHOW STATUS LIKE 'Mview_refresh_full_refreshes', Value, 1)
+--let $step= 1
+while ($step < 9)
+{
+  if ($step == 1)
+  {
+    DELETE FROM p WHERE id = 11;
+  }
+  if ($step == 2)
+  {
+    UPDATE p SET id = 21 WHERE id = 20;
+    UPDATE p SET code = 'z' WHERE code = 'a';
+  }
+  if ($step == 3)
+  {
+    --echo # the parent of the parent
+    DELETE FROM g WHERE id = 1;
+    UPDATE g SET id = 33 WHERE id = 3;
+  }
+  if ($step == 4)
+  {
+    --echo # the rows below a row of the same table
+    DELETE FROM t WHERE id = 2;
+  }
+  if ($step == 5)
+  {
+    BEGIN;
+    INSERT INTO p VALUES (50, 2, 'f', 1);
+    INSERT INTO c VALUES (501, 50, 1), (502, 21, 2);
+    UPDATE c SET p_id = 50 WHERE id = 400;
+    UPDATE t SET boss = 1 WHERE id = 7;
+    DELETE FROM a WHERE id = 1;
+    DELETE FROM p WHERE id = 50;
+    DELETE FROM t WHERE id = 1;
+    COMMIT;
+  }
+  if ($step == 6)
+  {
+    --echo # the parent of the orphan
+    INSERT INTO p VALUES (99, 33, 'o', 2);
+    UPDATE g SET id = 34 WHERE id = 33;
+    DELETE FROM p WHERE id = 99;
+  }
+  if ($step == 7)
+  {
+    --echo # changes that do not matter, and REPLACE
+    UPDATE g SET n = n + 1;
+    UPDATE p SET v = v + 1;
+    INSERT INTO s VALUES (901, 21, 1);
+    REPLACE INTO p VALUES (21, 2, 'c', 1);
+  }
+  if ($step == 8)
+  {
+    DELETE FROM g;
+    DELETE FROM p;
+  }
+  --let $i= 1
+  while ($i < 23)
+  {
+    --let $mview= v$i
+    --source ../include/foreign_key_query.inc
+    --let $mview_select= $q
+    --source ../include/check.inc
+    inc $i;
+  }
+  inc $step;
+}
+--let $after= query_get_value(SHOW STATUS LIKE 'Mview_refresh_full_refreshes', Value, 1)
+--disable_query_log
+eval SELECT $after - $before AS full_refreshes;
+--enable_query_log
+
+--echo # the parent can be dropped with the foreign key
+INSERT INTO g VALUES (1, 1);
+INSERT INTO p VALUES (10, 1, 'a', 1);
+INSERT INTO s VALUES (1, 10, 1);
+ALTER TABLE a DROP FOREIGN KEY a_b;
+DROP TABLE c, u, b, a;
+ALTER TABLE s DROP FOREIGN KEY s_p;
+DROP MATERIALIZED VIEW v1, v2, v3, v4, v5, v6, v7, v11, v12, v15, v16, v17, v18, v19, v20, v21, v22;
+DROP TABLE p;
+INSERT INTO s VALUES (2, 77, 1);
+--let $mview= v8
+--let $mview_select= SELECT id, w FROM s WHERE p_id IS NULL
+--source ../include/check.inc
+--let $mview= v9
+--let $mview_select= SELECT p_id, COUNT(*) AS n FROM s GROUP BY p_id
+--source ../include/check.inc
+REFRESH MATERIALIZED VIEW v8;
+REFRESH MATERIALIZED VIEW v9;
+INSERT INTO s VALUES (3, NULL, 1);
+--let $mview= v8
+--let $mview_select= SELECT id, w FROM s WHERE p_id IS NULL
+--source ../include/check.inc
+--let $mview= v9
+--let $mview_select= SELECT p_id, COUNT(*) AS n FROM s GROUP BY p_id
+--source ../include/check.inc
+SHOW STATUS LIKE 'Mview_refresh_stale_views';
+
+--echo # a foreign key that is added later is not in the view: a complete refresh
+ALTER TABLE x ADD t_id INT;
+CREATE MATERIALIZED VIEW later ENGINE=InnoDB REFRESH SYNCHRONOUS AS SELECT id, t_id FROM x;
+INSERT INTO t VALUES (70, NULL, 1);
+UPDATE x SET t_id = 70 WHERE id < 12;
+ALTER TABLE x ADD CONSTRAINT x_t FOREIGN KEY (t_id) REFERENCES t (id) ON DELETE CASCADE;
+DELETE FROM t WHERE id = 70;
+--let $mview= later
+--let $mview_select= SELECT id, t_id FROM x
+--source ../include/check.inc
+
+DROP MATERIALIZED VIEW later;
+ALTER TABLE x DROP FOREIGN KEY x_t;
+--echo # a prepared statement, a REFRESH MANUAL view that is changed later
+CREATE TABLE c (id INT PRIMARY KEY, t_id INT, w INT, CONSTRAINT c_ibfk_1 FOREIGN KEY (t_id) REFERENCES t (id) ON DELETE CASCADE) ENGINE=InnoDB;
+INSERT INTO t VALUES (80, NULL, 1), (81, NULL, 1);
+INSERT INTO c VALUES (1, 80, 1), (2, 80, 2), (3, 81, 1);
+PREPARE st FROM 'CREATE MATERIALIZED VIEW ps ENGINE=InnoDB REFRESH MANUAL AS SELECT test.c.w, COUNT(*) AS n FROM test.c GROUP BY w';
+EXECUTE st;
+DROP MATERIALIZED VIEW ps;
+EXECUTE st;
+DEALLOCATE PREPARE st;
+ALTER MATERIALIZED VIEW ps REFRESH SYNCHRONOUS;
+REFRESH MATERIALIZED VIEW ps;
+--source ../include/wait.inc
+--let $before= query_get_value(SHOW STATUS LIKE 'Mview_refresh_full_refreshes', Value, 1)
+DELETE FROM t WHERE id = 80;
+--let $mview= ps
+--let $mview_select= SELECT w, COUNT(*) AS n FROM c GROUP BY w
+--source ../include/check.inc
+--let $after= query_get_value(SHOW STATUS LIKE 'Mview_refresh_full_refreshes', Value, 1)
+--disable_query_log
+eval SELECT $after - $before AS full_refreshes;
+--enable_query_log
+--echo # a table that references itself, dropped after the foreign key
+ALTER TABLE c DROP FOREIGN KEY c_ibfk_1;
+DROP MATERIALIZED VIEW v8, v9, v10, v13, v14;
+DROP TABLE l, t;
+INSERT INTO c VALUES (5, 99, 1);
+--source ../include/check.inc
+REFRESH MATERIALIZED VIEW ps;
+INSERT INTO c VALUES (6, 99, 1);
+--source ../include/check.inc
+SHOW STATUS LIKE 'Mview_refresh_stale_views';
+DROP MATERIALIZED VIEW ps;
+SHOW TABLES;
+DROP TABLE c, x, s, g;

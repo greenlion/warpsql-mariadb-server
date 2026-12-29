@@ -1077,6 +1077,9 @@ private:
   /// Views that were refreshed while the batch is applied, with the number
   /// of requests at that time
   std::map<Mview_table_name, size_t> refreshed;
+  /// Join views that were refreshed while the batch was applied: how many of
+  /// its transactions they have
+  std::map<Mview_table_name, unsigned> join_refreshed;
 
   /* Pin */
   std::vector<MDL_ticket*> pin_tickets;
@@ -1831,6 +1834,9 @@ bool Daemon::load_views()
     view.transactional= view.def.transactional;
     view.signature= view_signature(view.def);
     views_by_name[view.key]= &view;
+    auto has= join_refreshed.find(view.key);
+    if (has != join_refreshed.end())
+      view.applied_trx= has->second;
   }
   for (View &view : views)
   {
@@ -2268,6 +2274,7 @@ void Daemon::clear_batch()
 {
   batch= Batch();
   refreshed.clear();
+  join_refreshed.clear();
   /* It counts the transactions of the batch */
   for (View &view : views)
     view.applied_trx= 0;
@@ -2874,7 +2881,11 @@ Result Daemon::refresh_view(View *view, const std::string &reason)
         member->force_pin= false;
         member->applied_trx= (unsigned) batch.trx_ends.size();
         if (!member->def.is_aggregate)
+        {
+          /* The REFRESH makes the views load again */
+          join_refreshed[member->key]= member->applied_trx;
           continue;
+        }
         const bool failed= read_view_position(member, false, &error);
         end_transaction(!failed);
         if (failed || !position_usable(*member))

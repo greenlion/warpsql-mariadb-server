@@ -45,8 +45,6 @@ v_left: 8 rows, 0 missing, 0 extra
 v_where: 6 rows, 0 missing, 0 extra
 v_uniq: 4 rows, 0 missing, 0 extra
 v_mixed: 3 rows, 0 missing, 0 extra
-v_nokey: 6 rows, 0 missing, 0 extra
-v_rootnokey: 2 rows, 0 missing, 0 extra
 v_agg: 2 rows, 0 missing, 0 extra
 # Duplicate rows: one of two goes
 DELETE FROM c WHERE id = 1 LIMIT 1;
@@ -55,8 +53,6 @@ v_left: 6 rows, 0 missing, 0 extra
 v_where: 5 rows, 0 missing, 0 extra
 v_uniq: 3 rows, 0 missing, 0 extra
 v_mixed: 2 rows, 0 missing, 0 extra
-v_nokey: 6 rows, 0 missing, 0 extra
-v_rootnokey: 2 rows, 0 missing, 0 extra
 v_agg: 2 rows, 0 missing, 0 extra
 DELETE FROM o WHERE id = 14 LIMIT 1;
 v_inner: 4 rows, 0 missing, 0 extra
@@ -64,8 +60,6 @@ v_left: 5 rows, 0 missing, 0 extra
 v_where: 4 rows, 0 missing, 0 extra
 v_uniq: 3 rows, 0 missing, 0 extra
 v_mixed: 2 rows, 0 missing, 0 extra
-v_nokey: 5 rows, 0 missing, 0 extra
-v_rootnokey: 2 rows, 0 missing, 0 extra
 v_agg: 2 rows, 0 missing, 0 extra
 # Duplicate rows: one of two changes, then both
 INSERT INTO c VALUES (1, 'ann', 'north');
@@ -74,8 +68,6 @@ v_left: 7 rows, 0 missing, 0 extra
 v_where: 5 rows, 0 missing, 0 extra
 v_uniq: 4 rows, 0 missing, 0 extra
 v_mixed: 3 rows, 0 missing, 0 extra
-v_nokey: 5 rows, 0 missing, 0 extra
-v_rootnokey: 2 rows, 0 missing, 0 extra
 v_agg: 2 rows, 0 missing, 0 extra
 UPDATE c SET region = 'east' WHERE id = 1 LIMIT 1;
 v_inner: 6 rows, 0 missing, 0 extra
@@ -83,8 +75,6 @@ v_left: 7 rows, 0 missing, 0 extra
 v_where: 5 rows, 0 missing, 0 extra
 v_uniq: 4 rows, 0 missing, 0 extra
 v_mixed: 3 rows, 0 missing, 0 extra
-v_nokey: 5 rows, 0 missing, 0 extra
-v_rootnokey: 2 rows, 0 missing, 0 extra
 v_agg: 3 rows, 0 missing, 0 extra
 UPDATE c SET name = 'anna' WHERE id = 1;
 v_inner: 6 rows, 0 missing, 0 extra
@@ -92,8 +82,6 @@ v_left: 7 rows, 0 missing, 0 extra
 v_where: 5 rows, 0 missing, 0 extra
 v_uniq: 4 rows, 0 missing, 0 extra
 v_mixed: 3 rows, 0 missing, 0 extra
-v_nokey: 5 rows, 0 missing, 0 extra
-v_rootnokey: 2 rows, 0 missing, 0 extra
 v_agg: 3 rows, 0 missing, 0 extra
 # NULLs in row keys
 UPDATE c SET name = 'null id' WHERE id IS NULL;
@@ -102,8 +90,6 @@ v_left: 7 rows, 0 missing, 0 extra
 v_where: 5 rows, 0 missing, 0 extra
 v_uniq: 4 rows, 0 missing, 0 extra
 v_mixed: 3 rows, 0 missing, 0 extra
-v_nokey: 5 rows, 0 missing, 0 extra
-v_rootnokey: 2 rows, 0 missing, 0 extra
 v_agg: 3 rows, 0 missing, 0 extra
 UPDATE c SET id = 2 WHERE id IS NULL;
 v_inner: 7 rows, 0 missing, 0 extra
@@ -111,8 +97,6 @@ v_left: 7 rows, 0 missing, 0 extra
 v_where: 5 rows, 0 missing, 0 extra
 v_uniq: 5 rows, 0 missing, 0 extra
 v_mixed: 4 rows, 0 missing, 0 extra
-v_nokey: 5 rows, 0 missing, 0 extra
-v_rootnokey: 2 rows, 0 missing, 0 extra
 v_agg: 4 rows, 0 missing, 0 extra
 UPDATE c SET name = NULL, region = NULL WHERE name = 'bob';
 v_inner: 7 rows, 0 missing, 0 extra
@@ -120,8 +104,6 @@ v_left: 7 rows, 0 missing, 0 extra
 v_where: 5 rows, 0 missing, 0 extra
 v_uniq: 5 rows, 0 missing, 0 extra
 v_mixed: 4 rows, 0 missing, 0 extra
-v_nokey: 5 rows, 0 missing, 0 extra
-v_rootnokey: 2 rows, 0 missing, 0 extra
 v_agg: 3 rows, 0 missing, 0 extra
 UPDATE o SET c_id = NULL WHERE id = 12;
 v_inner: 5 rows, 0 missing, 0 extra
@@ -129,8 +111,6 @@ v_left: 7 rows, 0 missing, 0 extra
 v_where: 5 rows, 0 missing, 0 extra
 v_uniq: 5 rows, 0 missing, 0 extra
 v_mixed: 4 rows, 0 missing, 0 extra
-v_nokey: 5 rows, 0 missing, 0 extra
-v_rootnokey: 2 rows, 0 missing, 0 extra
 v_agg: 2 rows, 0 missing, 0 extra
 UPDATE o SET amount = NULL WHERE id = 10;
 v_inner: 5 rows, 0 missing, 0 extra
@@ -138,8 +118,6 @@ v_left: 7 rows, 0 missing, 0 extra
 v_where: 5 rows, 0 missing, 0 extra
 v_uniq: 5 rows, 0 missing, 0 extra
 v_mixed: 4 rows, 0 missing, 0 extra
-v_nokey: 5 rows, 0 missing, 0 extra
-v_rootnokey: 2 rows, 0 missing, 0 extra
 v_agg: 2 rows, 0 missing, 0 extra
 UPDATE o SET amount = 20, c_id = 2 WHERE id = 13;
 v_inner: 7 rows, 0 missing, 0 extra
@@ -147,8 +125,6 @@ v_left: 7 rows, 0 missing, 0 extra
 v_where: 5 rows, 0 missing, 0 extra
 v_uniq: 5 rows, 0 missing, 0 extra
 v_mixed: 4 rows, 0 missing, 0 extra
-v_nokey: 5 rows, 0 missing, 0 extra
-v_rootnokey: 2 rows, 0 missing, 0 extra
 v_agg: 3 rows, 0 missing, 0 extra
 INSERT INTO c VALUES (NULL, NULL, NULL), (NULL, NULL, NULL);
 v_inner: 7 rows, 0 missing, 0 extra
@@ -156,8 +132,6 @@ v_left: 9 rows, 0 missing, 0 extra
 v_where: 7 rows, 0 missing, 0 extra
 v_uniq: 5 rows, 0 missing, 0 extra
 v_mixed: 4 rows, 0 missing, 0 extra
-v_nokey: 5 rows, 0 missing, 0 extra
-v_rootnokey: 2 rows, 0 missing, 0 extra
 v_agg: 3 rows, 0 missing, 0 extra
 DELETE FROM c WHERE id IS NULL AND name IS NULL LIMIT 1;
 v_inner: 7 rows, 0 missing, 0 extra
@@ -165,8 +139,6 @@ v_left: 8 rows, 0 missing, 0 extra
 v_where: 6 rows, 0 missing, 0 extra
 v_uniq: 5 rows, 0 missing, 0 extra
 v_mixed: 4 rows, 0 missing, 0 extra
-v_nokey: 5 rows, 0 missing, 0 extra
-v_rootnokey: 2 rows, 0 missing, 0 extra
 v_agg: 3 rows, 0 missing, 0 extra
 # A column that is not in the row key (FLOAT)
 UPDATE o SET f = f + 10;
@@ -175,8 +147,6 @@ v_left: 8 rows, 0 missing, 0 extra
 v_where: 6 rows, 0 missing, 0 extra
 v_uniq: 5 rows, 0 missing, 0 extra
 v_mixed: 4 rows, 0 missing, 0 extra
-v_nokey: 5 rows, 0 missing, 0 extra
-v_rootnokey: 2 rows, 0 missing, 0 extra
 v_agg: 3 rows, 0 missing, 0 extra
 # The WHERE of v_where: rows that go in and out of it
 UPDATE o SET amount = 500 WHERE id = 13;
@@ -185,8 +155,6 @@ v_left: 8 rows, 0 missing, 0 extra
 v_where: 4 rows, 0 missing, 0 extra
 v_uniq: 5 rows, 0 missing, 0 extra
 v_mixed: 4 rows, 0 missing, 0 extra
-v_nokey: 5 rows, 0 missing, 0 extra
-v_rootnokey: 2 rows, 0 missing, 0 extra
 v_agg: 3 rows, 0 missing, 0 extra
 UPDATE o SET amount = 1 WHERE amount = 500;
 v_inner: 7 rows, 0 missing, 0 extra
@@ -194,8 +162,6 @@ v_left: 8 rows, 0 missing, 0 extra
 v_where: 6 rows, 0 missing, 0 extra
 v_uniq: 5 rows, 0 missing, 0 extra
 v_mixed: 4 rows, 0 missing, 0 extra
-v_nokey: 5 rows, 0 missing, 0 extra
-v_rootnokey: 2 rows, 0 missing, 0 extra
 v_agg: 3 rows, 0 missing, 0 extra
 # UNIQUE key and PRIMARY KEY tables
 UPDATE u SET x = 3 WHERE id = 2;
@@ -204,8 +170,6 @@ v_left: 8 rows, 0 missing, 0 extra
 v_where: 6 rows, 0 missing, 0 extra
 v_uniq: 5 rows, 0 missing, 0 extra
 v_mixed: 4 rows, 0 missing, 0 extra
-v_nokey: 5 rows, 0 missing, 0 extra
-v_rootnokey: 2 rows, 0 missing, 0 extra
 v_agg: 3 rows, 0 missing, 0 extra
 UPDATE u SET id = 7 WHERE id = 1;
 v_inner: 7 rows, 0 missing, 0 extra
@@ -213,8 +177,6 @@ v_left: 8 rows, 0 missing, 0 extra
 v_where: 6 rows, 0 missing, 0 extra
 v_uniq: 5 rows, 0 missing, 0 extra
 v_mixed: 4 rows, 0 missing, 0 extra
-v_nokey: 5 rows, 0 missing, 0 extra
-v_rootnokey: 2 rows, 0 missing, 0 extra
 v_agg: 3 rows, 0 missing, 0 extra
 UPDATE pkt SET v = 3 WHERE id = 3;
 v_inner: 7 rows, 0 missing, 0 extra
@@ -222,8 +184,6 @@ v_left: 8 rows, 0 missing, 0 extra
 v_where: 6 rows, 0 missing, 0 extra
 v_uniq: 5 rows, 0 missing, 0 extra
 v_mixed: 5 rows, 0 missing, 0 extra
-v_nokey: 5 rows, 0 missing, 0 extra
-v_rootnokey: 2 rows, 0 missing, 0 extra
 v_agg: 3 rows, 0 missing, 0 extra
 DELETE FROM pkt WHERE id = 1;
 v_inner: 7 rows, 0 missing, 0 extra
@@ -231,37 +191,18 @@ v_left: 8 rows, 0 missing, 0 extra
 v_where: 6 rows, 0 missing, 0 extra
 v_uniq: 5 rows, 0 missing, 0 extra
 v_mixed: 3 rows, 0 missing, 0 extra
-v_nokey: 5 rows, 0 missing, 0 extra
-v_rootnokey: 2 rows, 0 missing, 0 extra
 v_agg: 3 rows, 0 missing, 0 extra
-# No usable row key: the views are refreshed
+# No usable row key: the view can only be refreshed completely
+CREATE MATERIALIZED VIEW v_nokey ENGINE=InnoDB AS SELECT o.id AS oid, w.g FROM o LEFT JOIN w ON w.f = o.id;
+ERROR HY000: The definition of the materialized view is not supported: REFRESH SYNCHRONOUS of a view without aggregation of the table w, which has no PRIMARY KEY and no column that can identify its rows (use REFRESH MANUAL)
+CREATE MATERIALIZED VIEW v_rootnokey ENGINE=InnoDB AS SELECT w.f, w.g FROM w;
+ERROR HY000: The definition of the materialized view is not supported: REFRESH SYNCHRONOUS of a view without aggregation of the table w, which has no PRIMARY KEY and no column that can identify its rows (use REFRESH MANUAL)
+CREATE MATERIALIZED VIEW v_nokey ENGINE=InnoDB REFRESH MANUAL AS SELECT o.id AS oid, w.g FROM o LEFT JOIN w ON w.f = o.id;
 UPDATE w SET g = 7 WHERE f = 11;
-v_inner: 7 rows, 0 missing, 0 extra
-v_left: 8 rows, 0 missing, 0 extra
-v_where: 6 rows, 0 missing, 0 extra
-v_uniq: 5 rows, 0 missing, 0 extra
-v_mixed: 3 rows, 0 missing, 0 extra
-v_nokey: 5 rows, 0 missing, 0 extra
-v_rootnokey: 2 rows, 0 missing, 0 extra
-v_agg: 3 rows, 0 missing, 0 extra
-INSERT INTO w VALUES (12, 1.25), (12, 1.25);
-v_inner: 7 rows, 0 missing, 0 extra
-v_left: 8 rows, 0 missing, 0 extra
-v_where: 6 rows, 0 missing, 0 extra
-v_uniq: 5 rows, 0 missing, 0 extra
-v_mixed: 3 rows, 0 missing, 0 extra
-v_nokey: 6 rows, 0 missing, 0 extra
-v_rootnokey: 4 rows, 0 missing, 0 extra
-v_agg: 3 rows, 0 missing, 0 extra
-DELETE FROM w WHERE f = 10;
-v_inner: 7 rows, 0 missing, 0 extra
-v_left: 8 rows, 0 missing, 0 extra
-v_where: 6 rows, 0 missing, 0 extra
-v_uniq: 5 rows, 0 missing, 0 extra
-v_mixed: 3 rows, 0 missing, 0 extra
-v_nokey: 6 rows, 0 missing, 0 extra
-v_rootnokey: 3 rows, 0 missing, 0 extra
-v_agg: 3 rows, 0 missing, 0 extra
+REFRESH MATERIALIZED VIEW v_nokey;
+SELECT * FROM v_nokey WHERE g = 7;
+oid	g
+11	7
 # One transaction changes several tables
 BEGIN;
 INSERT INTO c VALUES (4, 'dee', 'west'), (4, 'dee', 'west');
@@ -275,8 +216,6 @@ v_left: 10 rows, 0 missing, 0 extra
 v_where: 10 rows, 0 missing, 0 extra
 v_uniq: 5 rows, 0 missing, 0 extra
 v_mixed: 3 rows, 0 missing, 0 extra
-v_nokey: 7 rows, 0 missing, 0 extra
-v_rootnokey: 3 rows, 0 missing, 0 extra
 v_agg: 5 rows, 0 missing, 0 extra
 # binlog_row_image=MINIMAL: the before image of a table without a
 # PRIMARY KEY has every column, the after image the changed ones
@@ -291,8 +230,6 @@ v_left: 10 rows, 0 missing, 0 extra
 v_where: 10 rows, 0 missing, 0 extra
 v_uniq: 5 rows, 0 missing, 0 extra
 v_mixed: 2 rows, 0 missing, 0 extra
-v_nokey: 7 rows, 0 missing, 0 extra
-v_rootnokey: 3 rows, 0 missing, 0 extra
 v_agg: 4 rows, 0 missing, 0 extra
 # Everything goes
 DELETE FROM o;
@@ -302,9 +239,7 @@ v_left: 0 rows, 0 missing, 0 extra
 v_where: 0 rows, 0 missing, 0 extra
 v_uniq: 3 rows, 0 missing, 0 extra
 v_mixed: 0 rows, 0 missing, 0 extra
-v_nokey: 0 rows, 0 missing, 0 extra
-v_rootnokey: 3 rows, 0 missing, 0 extra
 v_agg: 0 rows, 0 missing, 0 extra
 DROP MATERIALIZED VIEW v_inner, v_left, v_where, v_uniq, v_mixed, v_nokey,
-v_rootnokey, v_agg;
+v_agg;
 DROP TABLE c, o, u, pkt, w;

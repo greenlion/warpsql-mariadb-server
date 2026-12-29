@@ -171,6 +171,8 @@ struct Mview_def
   /// The columns of the user
   std::vector<std::string> user_columns;
   bool is_aggregate= false;
+  /// Not empty: why the view cannot be REFRESH SYNCHRONOUS
+  std::string manual_only;
   /// Reads a TIMESTAMP: exact only for sessions in UTC
   bool time_zone_dependent= false;
 

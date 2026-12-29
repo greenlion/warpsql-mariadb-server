@@ -189,6 +189,13 @@ A primary key on every base table is recommended but not required. Without one,
 the plugin uses a `UNIQUE` key of `NOT NULL` columns, or else, in a view without
 aggregation, all columns that can be compared exactly.
 
+`REFRESH SYNCHRONOUS` is refused for a view without aggregation if the rows of a
+base table cannot be identified. Use `REFRESH MANUAL` for these views:
+
+* a table without a primary key or such a `UNIQUE` key has only `FLOAT`, `BLOB`
+  and `TEXT` columns;
+* the key of a table contains a `FLOAT` column.
+
 **How the changes are applied:**
 
 | View | Method |

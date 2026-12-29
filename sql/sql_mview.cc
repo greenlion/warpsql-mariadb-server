@@ -254,6 +254,8 @@ std::string serialize(const Mview_def &def)
     put(&rec, 'r', table.ref_columns);
     put(&out, 'T', rec);
   }
+  if (!def.manual_only.empty())
+    put(&out, 'K', def.manual_only);
   put_num(&out, 'R', def.root);
   put(&out, 'F', def.from_sql);
   put(&out, 'P', def.from_template);
@@ -366,6 +368,7 @@ bool deserialize(const char *str, size_t length, Mview_def *def)
       if (deserialize_table(r.value, &def->tables.back()))
         return true;
       break;
+    case 'K': def->manual_only= r.value; break;
     case 'R': def->root= (unsigned) r.num(); break;
     case 'F': def->from_sql= r.value; break;
     case 'P': def->from_template= r.value; break;
@@ -1453,6 +1456,26 @@ std::string print_from(THD *thd, SELECT_LEX *sl, enum_query_type type)
 }
 
 /**
+  The rows of a table of a join view are found by their row key: without one
+  that can be compared, every change would refresh the view.
+*/
+void check_row_key(const TABLE_LIST *tl, const Field_vector &key,
+                   Mview_def *def)
+{
+  std::string what;
+  if (key.empty())
+    what= "has no PRIMARY KEY and no column that can identify its rows";
+  for (const Field *field : key)
+    if (field->real_type() == MYSQL_TYPE_FLOAT)
+      what= "has the FLOAT column " + to_std(field->field_name) +
+            " in its key";
+  if (!what.empty())
+    def->manual_only= "REFRESH SYNCHRONOUS of a view without aggregation of "
+                      "the table " + to_std(tl->table_name) + ", which " +
+                      what + " (use REFRESH MANUAL)";
+}
+
+/**
   The parts that join views and aggregate views share: the table instances,
   the columns they are referenced by, FROM and WHERE.
 
@@ -1505,6 +1528,8 @@ bool build_tables(THD *thd, SELECT_LEX *sl, const Mview_analysis &analysis,
       def->time_zone_dependent|= hidden->time_zone_dependent;
     }
     mt.key_kind= instance_row_key(tl, hidden, analysis.is_aggregate, &key);
+    if (!analysis.is_aggregate)
+      check_row_key(tl, key, def);
     referenced.emplace_back(tl->table->s->fields, false);
     for (const Field *field : key)
     {
@@ -2402,6 +2427,16 @@ bool check_refresh_mode(THD *thd, Mview_refresh_mode mode)
   return true;
 }
 
+/** Refuse REFRESH SYNCHRONOUS of a definition that cannot be maintained */
+bool check_maintainable(THD *thd, Mview_refresh_mode mode,
+                        const Mview_def &def)
+{
+  if (mode != Mview_refresh_mode::SYNCHRONOUS || def.manual_only.empty() ||
+      thd->slave_thread || thd->variables.pseudo_slave_mode)
+    return false;
+  return unsupported(def.manual_only.c_str());
+}
+
 /** Don't let SYNCHRONOUS pass silently if nothing maintains the view */
 void warn_not_maintained(THD *thd, Mview_refresh_mode mode)
 {
@@ -2603,7 +2638,8 @@ bool create_mview(THD *thd, TABLE_LIST *view, const LEX_CSTRING &engine,
       if (block.reader)
         def.owner= name;
       tables.set_block(block);
-      if ((res= analyse_definition(thd, block, defs, &def, &build)))
+      if ((res= analyse_definition(thd, block, defs, &def, &build) ||
+                check_maintainable(thd, mode, def)))
         break;
       const std::string definition= def.definition;
       if (block.reader)
@@ -3377,7 +3413,11 @@ bool Sql_cmd_alter_mview::execute(THD *thd)
     DBUG_RETURN(true);
   uint64_t epoch= 0;
   for (const Mview_def &def : defs)
+  {
+    if (check_maintainable(thd, m_mode, def))
+      DBUG_RETURN(true);
     epoch= MY_MAX(epoch, def.epoch);
+  }
   epoch= next_epoch(epoch);
   for (Mview_def &def : defs)
   {

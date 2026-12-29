@@ -29,8 +29,7 @@
     BINARY, VARBINARY, BLOB,
     GEOMETRY, UUID, INET6, INET4     X'hex'
 
-  COMPRESSED columns and the temporal types of before MySQL 5.6 are
-  UNSUPPORTED.
+  The values of COMPRESSED columns are uncompressed.
 */
 
 #define MYSQL_SERVER 1
@@ -38,6 +37,7 @@
 #include "sql_priv.h"
 #include "sql_class.h"
 #include "log_event.h"
+#include "field_comp.h"
 #include "rpl_utility.h"
 #include "compat56.h"
 #include "mview_rows.h"
@@ -98,9 +98,11 @@ static uint string_field_length(uint meta)
 
 
 /** The size of a value in the row image; more than available if damaged */
-static size_t value_size(const table_def &def, uint col, const uchar *ptr,
-                         size_t available)
+static size_t value_size(const table_def &def, const Mview_base_table &table,
+                         uint col, const uchar *ptr, size_t available)
 {
+  if (table.old_temporal_length[col])
+    return table.old_temporal_length[col];
   if (def.type(col) == MYSQL_TYPE_STRING)
   {
     /* table_def::calc_field_size() knows only lengths of one byte */
@@ -145,6 +147,30 @@ static bool string_literal(const uchar *data, size_t length, uint collation,
 }
 
 
+/** A value of a COMPRESSED column, see Field_longstr::uncompress() */
+static bool compressed_literal(const uchar *data, size_t length,
+                               uint collation, std::string *out,
+                               std::string *why)
+{
+  if (!length)
+    return string_literal(data, 0, collation, 0, out, why);
+  const uint method= *data >> 4;
+  if (!method)
+    return string_literal(data + 1, length - 1, collation, 0, out, why);
+  String value;
+  if (!compression_methods[method].uncompress ||
+      compression_methods[method].uncompress(&value, data, (uint) length,
+                                             UINT_MAX32))
+  {
+    current_thd->clear_error();
+    *why= "a value of a COMPRESSED column cannot be uncompressed";
+    return true;
+  }
+  return string_literal((const uchar*) value.ptr(), value.length(), collation,
+                        0, out, why);
+}
+
+
 static void append_fraction(std::string *out, ulong usec, uint dec)
 {
   char buf[16];
@@ -152,6 +178,102 @@ static void append_fraction(std::string *out, ulong usec, uint dec)
     return;
   snprintf(buf, sizeof(buf), ".%06lu", usec % 1000000UL);
   out->append(buf, 1 + MY_MIN(dec, 6));
+}
+
+
+/**
+  A TIME, DATETIME or TIMESTAMP in the format of before MySQL 5.6
+  (mysql56_temporal_format=OFF). See the classes Field_..._hires for the
+  format of those with decimals.
+*/
+static std::string old_temporal_literal(enum_field_types type,
+                                        const uchar *ptr, size_t size,
+                                        uint decimals)
+{
+  char buf[64];
+  std::string out;
+  const auto big_endian= [](const uchar *from, size_t length)
+  {
+    ulonglong res= 0;
+    while (length--)
+      res= res << 8 | *from++;
+    return res;
+  };
+  ulonglong unit= 1;                            // of the last decimal, in us
+  for (uint i= decimals; i < 6; i++)
+    unit*= 10;
+
+  if (type == MYSQL_TYPE_TIMESTAMP)
+  {
+    const ulonglong sec= decimals ? big_endian(ptr, 4) : uint4korr(ptr);
+    const ulonglong usec= decimals ? big_endian(ptr + 4, size - 4) * unit : 0;
+    if (!sec && !usec)
+      return "'0000-00-00 00:00:00'";
+    out= "FROM_UNIXTIME(" + std::to_string(sec);
+    append_fraction(&out, (ulong) usec, decimals);
+    return out + ")";
+  }
+
+  ulonglong hour, minute, second, usec= 0;
+  if (type == MYSQL_TYPE_TIME)
+  {
+    longlong v;
+    if (decimals)
+    {
+      const longlong zero= (longlong) ((TIME_MAX_VALUE_SECONDS + 1ULL) *
+                                       1000000ULL / unit);
+      v= ((longlong) big_endian(ptr, size) - zero) * (longlong) unit;
+    }
+    else
+      v= sint3korr(ptr);
+    const ulonglong t= (ulonglong) (v < 0 ? -v : v);
+    if (decimals)
+    {
+      usec= t % 1000000;
+      second= t / 1000000 % 60;
+      minute= t / 60000000 % 60;
+      hour= t / 3600000000ULL;
+    }
+    else
+    {
+      second= t % 100;
+      minute= t / 100 % 100;
+      hour= t / 10000;
+    }
+    snprintf(buf, sizeof(buf), "'%s%02u:%02u:%02u", v < 0 ? "-" : "",
+             (uint) hour, (uint) minute, (uint) second);
+  }
+  else
+  {
+    ulonglong year, month, day;
+    if (decimals)
+    {
+      ulonglong v= big_endian(ptr, size) * unit;
+      usec= v % 1000000; v/= 1000000;
+      second= v % 60; v/= 60;
+      minute= v % 60; v/= 60;
+      hour= v % 24; v/= 24;
+      day= v % 32; v/= 32;
+      month= v % 13;
+      year= v / 13;
+    }
+    else
+    {
+      ulonglong v= uint8korr(ptr);
+      second= v % 100; v/= 100;
+      minute= v % 100; v/= 100;
+      hour= v % 100; v/= 100;
+      day= v % 100; v/= 100;
+      month= v % 100;
+      year= v / 100;
+    }
+    snprintf(buf, sizeof(buf), "'%04u-%02u-%02u %02u:%02u:%02u", (uint) year,
+             (uint) month, (uint) day, (uint) hour, (uint) minute,
+             (uint) second);
+  }
+  out= buf;
+  append_fraction(&out, (ulong) usec, decimals);
+  return out + "'";
 }
 
 
@@ -238,6 +360,13 @@ static bool value_literal(const table_def &def, const Mview_base_table &table,
     return false;
   }
 
+  case MYSQL_TYPE_TIME:
+  case MYSQL_TYPE_DATETIME:
+  case MYSQL_TYPE_TIMESTAMP:
+    out->append(old_temporal_literal((enum_field_types) type, ptr, size,
+                                     table.old_temporal_decimals[col]));
+    return false;
+
   case MYSQL_TYPE_TIME2:
   {
     MYSQL_TIME t;
@@ -307,6 +436,17 @@ static bool value_literal(const table_def &def, const Mview_base_table &table,
                           0, out, why);
   }
 
+  case MYSQL_TYPE_VARCHAR_COMPRESSED:
+  {
+    const uint header= meta > 255 ? 2 : 1;
+    return compressed_literal(ptr + header, size - header,
+                              table.collations[col], out, why);
+  }
+
+  case MYSQL_TYPE_BLOB_COMPRESSED:
+    return compressed_literal(ptr + meta, size - meta, table.collations[col],
+                              out, why);
+
   case MYSQL_TYPE_TINY_BLOB:
   case MYSQL_TYPE_MEDIUM_BLOB:
   case MYSQL_TYPE_LONG_BLOB:
@@ -351,7 +491,7 @@ static bool decode_image(const table_def &def, const Mview_base_table &table,
       }
       continue;
     }
-    const size_t size= value_size(def, col, *ptr, end - *ptr);
+    const size_t size= value_size(def, table, col, *ptr, end - *ptr);
     if (size > (size_t) (end - *ptr))
       goto damaged;
     if (cell)

@@ -2818,6 +2818,12 @@ bool describe_table(THD *thd, const Mview_table_name &name,
                               number);
     /* As Table_map_log_event::save_field_metadata() */
     base.binlog_types.push_back(info.m_type_code);
+    const bool old_temporal= info.m_type_code == MYSQL_TYPE_TIME ||
+                             info.m_type_code == MYSQL_TYPE_DATETIME ||
+                             info.m_type_code == MYSQL_TYPE_TIMESTAMP;
+    base.old_temporal_length.push_back(old_temporal ? field->pack_length() :
+                                                      0);
+    base.old_temporal_decimals.push_back(old_temporal ? field->decimals() : 0);
     if (info.m_metadata_size >= 1)
       base.binlog_metadata.push_back((uchar) (info.m_metadata & 0xff));
     if (info.m_metadata_size == 2)

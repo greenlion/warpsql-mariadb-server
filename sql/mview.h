@@ -248,6 +248,10 @@ struct Mview_base_table
   std::vector<unsigned> collations;
   /// As in the Table_map event
   std::vector<unsigned char> binlog_types, binlog_metadata, null_bits;
+  /// The length and the decimals of a TIME, DATETIME or TIMESTAMP in the format
+  /// of before MySQL 5.6 (mysql56_temporal_format=OFF): the event does not have
+  /// them. The length of all other columns is 0.
+  std::vector<unsigned> old_temporal_length, old_temporal_decimals;
   std::vector<Mview_cascade> cascades;
 };
 

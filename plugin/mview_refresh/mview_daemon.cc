@@ -4017,13 +4017,18 @@ bool Daemon::apply_delta(View *view, const std::vector<size_t> &changed,
     }
   }
   const std::string match= group_match(def);
+  /*
+    The new groups not with NOT EXISTS: if gs has one row, the server takes
+    its columns for constants, and then such a subquery does not find a
+    TIMESTAMP with decimals
+  */
   if (exec("INSERT INTO " + view->nv + " SELECT " + existing + " FROM " +
            view->name + " AS `mvv` JOIN " + view->gs + " AS `mvd` ON " +
            match + " WHERE " + kept, error) ||
       exec("INSERT INTO " + view->nv + " SELECT " + fresh + " FROM " +
-           view->gs + " AS `mvd` WHERE " + kept +
-           " AND NOT EXISTS (SELECT 1 FROM " + view->name +
-           " AS `mvv` WHERE " + match + ")", error))
+           view->gs + " AS `mvd` LEFT JOIN " + view->name + " AS `mvv` ON " +
+           match + " WHERE " + kept + " AND `mvv`." +
+           quote(def.count_column) + " IS NULL", error))
     return true;
 
   if (!view->transactional)

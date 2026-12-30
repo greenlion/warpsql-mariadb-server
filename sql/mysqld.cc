@@ -21,6 +21,7 @@
 #ifndef _WIN32
 #include <netdb.h>        // getservbyname, servent
 #endif
+#include "sql_query_rewrite.h"
 #include "sql_parse.h"    // path_starts_from_data_home_dir
 #include "sql_cache.h"    // query_cache, query_cache_*
 #include "sql_locale.h"   // MY_LOCALES, my_locales, my_locale_by_name
@@ -1185,6 +1186,7 @@ static PSI_mutex_info all_server_mutexes[]=
   { &key_LOCK_binlog, "LOCK_binlog", 0}
 };
 
+PSI_rwlock_key key_rwlock_LOCK_query_rewrite;
 PSI_rwlock_key key_rwlock_LOCK_grant, key_rwlock_LOCK_logger,
   key_rwlock_LOCK_sys_init_connect, key_rwlock_LOCK_sys_init_slave,
   key_rwlock_LOCK_system_variables_hash, key_rwlock_query_cache_query_lock,
@@ -1200,6 +1202,7 @@ static PSI_rwlock_info all_server_rwlocks[]=
   { &key_rwlock_openssl, "CRYPTO_dynlock_value::lock", 0},
 #endif
   { &key_rwlock_LOCK_grant, "LOCK_grant", PSI_FLAG_GLOBAL},
+  { &key_rwlock_LOCK_query_rewrite, "LOCK_query_rewrite", PSI_FLAG_GLOBAL},
   { &key_rwlock_LOCK_logger, "LOGGER::LOCK_logger", 0},
   { &key_rwlock_LOCK_sys_init_connect, "LOCK_sys_init_connect", PSI_FLAG_GLOBAL},
   { &key_rwlock_LOCK_sys_init_slave, "LOCK_sys_init_slave", PSI_FLAG_GLOBAL},
@@ -2296,6 +2299,7 @@ static void clean_up_mutexes()
   server_threads.destroy();
   thread_cache.destroy();
   mysql_rwlock_destroy(&LOCK_grant);
+  query_rewrite_destroy();
   mysql_mutex_destroy(&LOCK_start_thread);
   mysql_mutex_destroy(&LOCK_status);
   mysql_rwlock_destroy(&LOCK_all_status_vars);
@@ -4797,6 +4801,7 @@ static int init_thread_environment()
   mysql_rwlock_init(key_rwlock_LOCK_sys_init_slave, &LOCK_sys_init_slave);
   mysql_rwlock_init(key_rwlock_LOCK_ssl_refresh, &LOCK_ssl_refresh);
   mysql_rwlock_init(key_rwlock_LOCK_grant, &LOCK_grant);
+  query_rewrite_init();
   mysql_rwlock_init(key_rwlock_LOCK_all_status_vars, &LOCK_all_status_vars);
   mysql_cond_init(key_COND_start_thread, &COND_start_thread, NULL);
 #ifdef HAVE_REPLICATION

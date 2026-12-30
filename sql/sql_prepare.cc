@@ -101,6 +101,7 @@ When one supplies long data for a placeholder:
 #include "sql_derived.h" // mysql_derived_prepare,
                          // mysql_handle_derived
 #include "sql_cte.h"
+#include "sql_query_rewrite.h"
 #include "sql_cursor.h"
 #include "sql_show.h"
 #include "sql_repl.h"
@@ -343,6 +344,50 @@ private:
   }
   /* DEFAULT is used in the statement text, not only in its parameters */
   bool m_prepare_time_default_used;
+
+  /* A column of the result of a SELECT, as it was prepared */
+  struct Result_column
+  {
+    std::string name;
+    enum_field_types type;
+    uint decimals;
+    bool is_unsigned;
+    CHARSET_INFO *charset;
+    bool operator==(const Result_column &other) const
+    {
+      return name == other.name && type == other.type &&
+             decimals == other.decimals && is_unsigned == other.is_unsigned &&
+             charset == other.charset;
+    }
+  };
+  /*
+    Set only when there is a query rewrite plugin: what the new statement
+    has to agree with.
+  */
+  std::vector<Result_column> m_result_columns;
+  CHARSET_INFO *m_prepare_time_cs_client;
+  CHARSET_INFO *m_prepare_time_cl_connection;
+  /*
+    The statement of a query rewrite plugin that is executed in the place of
+    this one, while that is possible. This statement stays as it is.
+  */
+  struct
+  {
+    Prepared_statement *stmt= NULL;
+    MEM_ROOT root;                /* of rewrite */
+    Query_rewrite rewrite;
+    Query_rewrite_state state;
+    bool tried= false;            /* for this state */
+  } m_rewrite;
+  void forget_rewrite();
+  void prepare_rewrite(const Query_rewriter &rewriter,
+                       const Query_rewrite_state &state);
+  bool execute_rewrite(String *expanded_query, bool open_cursor,
+                       select_result *result_arg,
+                       Server_side_cursor **cursor_arg, bool *error,
+                       bool again= false);
+public:
+  void save_result_columns(List<Item> *items);
 private:
   bool set_db(const LEX_CSTRING *db);
   bool set_parameters(String *expanded_query,
@@ -1612,6 +1657,11 @@ static int mysql_test_select(Prepared_statement *stmt,
 
   if (thd->lex->prepare_unreferenced_in_with_clauses())
     goto error;
+
+  if (query_rewrite_is_active())
+    stmt->save_result_columns(unit->is_unit_op() || unit->fake_select_lex ?
+                              &unit->item_list :
+                              &lex->first_select_lex()->item_list);
 
   if (!lex->describe && !thd->lex->analyze_stmt && !stmt->is_sql_prepare())
   {
@@ -4292,8 +4342,12 @@ Prepared_statement::Prepared_statement(THD *thd_arg)
   m_sql_mode(thd->variables.sql_mode),
   m_prepare_time_thd_used_flags(0),
   m_prepare_time_charset_collation_map_version(0),
-  m_prepare_time_default_used(false)
+  m_prepare_time_default_used(false),
+  m_prepare_time_cs_client(NULL),
+  m_prepare_time_cl_connection(NULL)
 {
+  init_sql_alloc(key_memory_prepared_statement_main_mem_root, &m_rewrite.root,
+                 1024, 0, MYF(MY_THREAD_SPECIFIC));
   init_sql_alloc(key_memory_prepared_statement_main_mem_root,
                  &main_mem_root, thd_arg->variables.query_alloc_block_size,
                  thd_arg->variables.query_prealloc_size, MYF(MY_THREAD_SPECIFIC));
@@ -4370,6 +4424,7 @@ Prepared_statement::~Prepared_statement()
 
   MYSQL_DESTROY_PS(m_prepared_stmt);
 
+  forget_rewrite();
   cdestroy(cursor);
   /*
     We have to call free on the items even if cleanup is called as some items,
@@ -4699,7 +4754,209 @@ bool Prepared_statement::prepare(const char *packet, uint packet_len)
   m_prepare_time_charset_collation_map_version=
     thd->variables.character_set_collations.version();
   m_prepare_time_default_used= lex->default_used;
+  m_prepare_time_cs_client= thd->variables.character_set_client;
+  m_prepare_time_cl_connection= thd->variables.collation_connection;
   DBUG_RETURN(error);
+}
+
+
+/** Remember what the columns of the result are */
+
+void Prepared_statement::save_result_columns(List<Item> *items)
+{
+  m_result_columns.clear();
+  List_iterator_fast<Item> it(*items);
+  while (Item *item= it++)
+  {
+    const bool is_string= item->result_type() == STRING_RESULT &&
+                          item->cmp_type() == STRING_RESULT;
+    /* CHAR and VARCHAR are read in the same way */
+    const enum_field_types type= item->field_type() == MYSQL_TYPE_STRING ||
+                                 item->field_type() == MYSQL_TYPE_VAR_STRING ?
+                                 MYSQL_TYPE_VARCHAR : item->field_type();
+    m_result_columns.push_back({std::string(item->name.str ? item->name.str :
+                                            "", item->name.length),
+                                is_string ? type : item->field_type(),
+                                is_string ? 0 : (uint) item->decimals,
+                                item->unsigned_flag,
+                                is_string ? item->collation.collation : NULL});
+  }
+}
+
+
+void Prepared_statement::forget_rewrite()
+{
+  delete m_rewrite.stmt;
+  m_rewrite.stmt= NULL;
+  m_rewrite.tried= false;
+  m_rewrite.rewrite= Query_rewrite();
+  free_root(&m_rewrite.root, MYF(0));
+}
+
+
+/**
+  Offer the statement to the query rewrite plugins, and prepare the statement
+  that they return. Nothing that fails here is an error.
+*/
+
+void Prepared_statement::
+prepare_rewrite(const Query_rewriter &rewriter,
+                const Query_rewrite_state &state)
+{
+  char saved_db_buf[SAFE_NAME_LEN + 1];
+  LEX_STRING saved_db= { saved_db_buf, sizeof(saved_db_buf) };
+  bool db_changed;
+
+  forget_rewrite();
+  /* The notes of the changes of the database are not for the user */
+  Diagnostics_area *user_da= thd->get_stmt_da();
+  Diagnostics_area db_da(thd->query_id, false, true);
+  thd->set_stmt_da(&db_da);
+  const bool failed= mysql_opt_change_db(thd, db, &saved_db, TRUE,
+                                         &db_changed);
+  thd->set_stmt_da(user_da);
+  if (failed)
+    return;
+  {
+    Sql_mode_instant_set sms(thd, m_sql_mode);
+    Sql_path_instant_set sps(thd, m_sql_path);
+    bool found= false;
+    /* The parse tree of this statement is resolved: parse it again */
+    query_rewrite_parse(thd, query(), query_length(), [&]()
+    {
+      const LEX_CSTRING text= {query(), query_length()};
+      found= rewriter.rewrite(thd, state, text, MYSQL_QUERY_REWRITE_PREPARED,
+                              param_count, &m_rewrite.root,
+                              &m_rewrite.rewrite);
+    });
+    if (found)
+    {
+      const LEX_CSTRING &sql= m_rewrite.rewrite.sql;
+      const CSET_STRING saved_query= thd->query_string;
+      Prepared_statement *stmt= new Prepared_statement(thd);
+      Diagnostics_area *da= thd->get_stmt_da();
+      Diagnostics_area prepare_da(thd->query_id, false, true);
+      const char *why= NULL;
+
+      stmt->m_sql_mode= m_sql_mode;
+      stmt->set_sql_prepare();        /* Send no metadata to the client */
+      thd->set_stmt_da(&prepare_da);
+      if (stmt->prepare(sql.str, (uint) sql.length) || thd->is_error())
+        why= "it cannot be prepared";
+      else if (stmt->lex->sql_command != SQLCOM_SELECT)
+        why= "it is not a SELECT statement";
+      else if (stmt->param_count != m_rewrite.rewrite.param_count)
+        why= "it has another number of parameters";
+      else if (stmt->m_result_columns != m_result_columns)
+        why= "the columns of its result have other names or types";
+      thd->set_stmt_da(da);
+      thd->set_query(saved_query);
+      if (why)
+      {
+        delete stmt;
+        rewriter.rejected(thd, m_rewrite.rewrite, why);
+      }
+      else
+      {
+        /* The query cache does not know the tables that are replaced */
+        stmt->lex->safe_to_cache_query= 0;
+        m_rewrite.stmt= stmt;
+      }
+    }
+  }
+  if (db_changed)
+  {
+    thd->set_stmt_da(&db_da);
+    mysql_change_db(thd, saved_db, TRUE);
+    thd->set_stmt_da(user_da);
+  }
+  m_rewrite.state= state;
+  m_rewrite.tried= !m_rewrite.rewrite.retry;
+}
+
+
+/**
+  Execute the statement of a query rewrite plugin in the place of this one, if
+  there is one and it is valid now. The parameters are set.
+
+  @param[out] error  the statement failed
+  @param again   the second attempt, after a table of the statement has changed
+  @retval true   it was executed
+  @retval false  execute this statement
+*/
+
+bool Prepared_statement::
+execute_rewrite(String *expanded_query, bool open_cursor,
+                select_result *result_arg, Server_side_cursor **cursor_arg,
+                bool *error, bool again)
+{
+  /* The text would be parsed in another way than it was */
+  if (is_in_use() || m_result_columns.empty() ||
+      m_prepare_time_cs_client != thd->variables.character_set_client ||
+      m_prepare_time_cl_connection != thd->variables.collation_connection)
+    return false;
+  {
+    Query_rewriter rewriter;
+    Query_rewrite_state state;
+    if (!rewriter.may_rewrite(thd, &state))
+      return false;
+    if (!m_rewrite.tried || !(m_rewrite.state == state))
+      prepare_rewrite(rewriter, state);
+    if (!m_rewrite.stmt || !rewriter.is_valid(thd, m_rewrite.rewrite))
+      return false;
+  }
+
+  Prepared_statement *stmt= m_rewrite.stmt;
+  for (uint i= 0; i < stmt->param_count; i++)
+  {
+    Item_param *from= param_array[m_rewrite.rewrite.params ?
+                                  m_rewrite.rewrite.params[i] : i];
+    Item_param *to= stmt->param_array[i];
+    /* DEFAULT and IGNORE; LIMIT NULL: this statement reports the error */
+    if (from->type() == Item::PARAM_ITEM ||
+        (to->limit_clause_param && from->type() == Item::NULL_ITEM))
+      return false;
+    if (from->save_in_param(thd, to))
+    {
+      thd->clear_error();
+      return false;
+    }
+    to->sync_clones();
+  }
+
+  /* The logs show the text of this statement */
+  String text;
+  if (!expanded_query->length())
+  {
+    text.set(query(), query_length(), query_charset());
+    expanded_query= &text;
+  }
+  push_query_rewrite_note(thd, m_rewrite.rewrite.sql);
+
+  Reprepare_observer reprepare_observer;
+  reprepare_observer.reset_reprepare_observer();
+  DBUG_ASSERT(thd->m_reprepare_observer == NULL);
+  close_cursor();
+  flags|= IS_IN_USE;
+  thd->m_reprepare_observer= &reprepare_observer;
+  *error= stmt->execute(expanded_query, open_cursor, result_arg, cursor_arg) ||
+          thd->is_error();
+  thd->m_reprepare_observer= NULL;
+  flags&= ~(uint) IS_IN_USE;
+  reset_stmt_params(stmt);
+
+  if (*error && reprepare_observer.is_invalidated() && !thd->is_fatal_error &&
+      !thd->killed)
+  {
+    /* A table has changed: nothing was sent yet. Prepare it again once. */
+    thd->clear_error();
+    thd->get_stmt_da()->clear_warning_info(thd->query_id);
+    forget_rewrite();
+    return !again && execute_rewrite(expanded_query, open_cursor, result_arg,
+                                     cursor_arg, error, true);
+  }
+  Query_rewriter().executed(thd, m_rewrite.rewrite, m_rewrite.state);
+  return true;
 }
 
 
@@ -4840,6 +5097,7 @@ Prepared_statement::execute_loop(String *expanded_query,
   bool error;
   iterations= FALSE;
   bool params_are_set= false;
+  bool rewrite_tried= false;
 
   // It's not allowed to return a result set from a function
   if (cursor_arg == &cursor/*regular target, not a CURSOR variable*/ &&
@@ -4889,6 +5147,18 @@ reexecute:
 
   // Make sure that reprepare() did not create any new Items.
   DBUG_ASSERT(thd->free_list == NULL);
+
+  if (lex->sql_command == SQLCOM_SELECT && !rewrite_tried &&
+      query_rewrite_is_active())
+  {
+    rewrite_tried= true;
+    if (execute_rewrite(expanded_query, open_cursor, result_arg,
+                              cursor_arg, &error))
+    {
+      reset_stmt_params(this);
+      return error;
+    }
+  }
 
   /*
     Install the metadata observer. If some metadata version is
@@ -5298,6 +5568,7 @@ Prepared_statement::reprepare()
   if (likely(!error))
   {
     MYSQL_REPREPARE_PS(m_prepared_stmt);
+    forget_rewrite();
     swap_prepared_statement(&copy);
     swap_parameter_array(param_array, copy.param_array, param_count);
 #ifdef DBUG_ASSERT_EXISTS
@@ -5418,6 +5689,11 @@ Prepared_statement::swap_prepared_statement(Prepared_statement *copy)
   swap_variables(bool,
                  m_prepare_time_default_used,
                  copy->m_prepare_time_default_used);
+  m_result_columns.swap(copy->m_result_columns);
+  swap_variables(CHARSET_INFO *, m_prepare_time_cs_client,
+                 copy->m_prepare_time_cs_client);
+  swap_variables(CHARSET_INFO *, m_prepare_time_cl_connection,
+                 copy->m_prepare_time_cl_connection);
 
   DBUG_ASSERT(param_count == copy->param_count);
   DBUG_ASSERT(thd == copy->thd);

@@ -349,7 +349,7 @@ bool normalize_text(const char *text, size_t length, std::string *result)
 static bool
 rewrite_whole(THD *thd, LEX *lex, const char *text, size_t length,
               const Registry &registry, Catalog *catalog,
-              const Options &options, Mview_rewrite *result,
+              const Options &options, Rewrite *result,
               std::vector<std::string> *notes)
 {
   std::string statement;
@@ -452,7 +452,7 @@ rewrite_whole(THD *thd, LEX *lex, const char *text, size_t length,
     }
 
     /* The statement must be allowed as it is, and mean the base tables */
-    std::vector<Mview_rewrite::Table> tables;
+    std::vector<Rewrite::Table> tables;
     std::set<std::pair<std::string, std::string>> names= view.tables;
     names.insert({view.db, view.name});
     for (const auto &table : names)
@@ -498,7 +498,7 @@ rewrite_whole(THD *thd, LEX *lex, const char *text, size_t length,
 static bool
 rewrite_parts(THD *thd, LEX *lex, const char *text, size_t length,
               bool prepared, const Registry &registry, Catalog *catalog,
-              const Options &options, Mview_rewrite *result,
+              const Options &options, Rewrite *result,
               std::vector<std::string> *notes, Counters *counters)
 {
   Text_scan scan;
@@ -587,7 +587,7 @@ rewrite_parts(THD *thd, LEX *lex, const char *text, size_t length,
 bool rewrite_statement(THD *thd, LEX *lex, const char *text, size_t length,
                        bool prepared, const Registry &registry,
                        Catalog *catalog, const Options &options,
-                       Mview_rewrite *result, std::vector<std::string> *notes,
+                       Rewrite *result, std::vector<std::string> *notes,
                        Counters *counters)
 {
   if (const char *why= check_statement(lex))

@@ -75,7 +75,7 @@ WITH t AS (SELECT o_custkey, o_status, COUNT(*) AS n FROM orders GROUP BY o_cust
 WITH t AS (SELECT o_custkey, SUM(o_price) AS total FROM orders GROUP BY o_custkey) SELECT o_custkey, total, RANK() OVER (ORDER BY total DESC) AS r FROM t ORDER BY r LIMIT 5;
 # rewritten: WITH t AS (SELECT `by_cust`.`mv$g0` AS `o_custkey`, SUM(`by_cust`.`mv$s1`) AS `total` FROM `test`.`by_cust` `by_cust` GROUP BY `by_cust`.`mv$g0`) SELECT o_custkey, total, RANK() OVER (ORDER BY total DESC) AS r FROM t ORDER BY r LIMIT 5
 /* a (comment) */ WITH /* t ( */ t AS /* ) */ ( /* in */ SELECT o_custkey, COUNT(*) AS `n ()` FROM orders /* ) ( */ WHERE o_status <> ')' GROUP BY o_custkey ) /* after ) */ SELECT 'ü (', t.* FROM t WHERE `n ()` > 7;
-# rewritten: /* a (comment) */ WITH /* t ( */ t AS /* ) */ (SELECT `by_cust`.`mv$g0` AS `o_custkey`, CAST(COALESCE(SUM(`by_cust`.`mv$count`),0) AS SIGNED) AS `n ()` FROM `test`.`by_cust` `by_cust` WHERE (`by_cust`.`mv$g1` <> ')') GROUP BY `by_cust`.`mv$g0`) /* after ) */ SELECT '� (', t.* FROM t WHERE `n ()` > 7
+# rewritten: /* a (comment) */ WITH /* t ( */ t AS /* ) */ (SELECT `by_cust`.`mv$g0` AS `o_custkey`, CAST(COALESCE(SUM(`by_cust`.`mv$count`),0) AS SIGNED) AS `n ()` FROM `test`.`by_cust` `by_cust` WHERE (`by_cust`.`mv$g1` <> ')') GROUP BY `by_cust`.`mv$g0`) /* after ) */ SELECT 'ü (', t.* FROM t WHERE `n ()` > 7
 WITH t AS ((SELECT o_custkey, COUNT(*) AS n FROM orders GROUP BY o_custkey ORDER BY n DESC, o_custkey LIMIT 3)) SELECT * FROM t;
 # rewritten: WITH t AS ((SELECT `by_cust`.`mv$g0` AS `o_custkey`, CAST(COALESCE(SUM(`by_cust`.`mv$count`),0) AS SIGNED) AS `n` FROM `test`.`by_cust` `by_cust` GROUP BY `by_cust`.`mv$g0` ORDER BY CAST(COALESCE(SUM(`by_cust`.`mv$count`),0) AS SIGNED) DESC, `by_cust`.`mv$g0` LIMIT 3)) SELECT * FROM t
 EXPLAIN WITH t AS (SELECT o_custkey, COUNT(*) AS n FROM orders GROUP BY o_custkey) SELECT * FROM t WHERE n > 7;
@@ -117,7 +117,7 @@ Note	1105	mview_rewrite: the query is not used: WITH
 Note	1105	mview_rewrite: query at character 11: view `test`.`by_cust`: matches: SELECT `by_cust`.`mv$g0` AS `o_custkey`, CAST(COALESCE(SUM(`by_cust`.`mv$count`),0) AS SIGNED) AS `n` FROM `test`.`by_cust` `by_cust` GROUP BY `by_cust`.`mv$g0`
 Note	1105	mview_rewrite: query at character 11: view `test`.`by_nation`: a GROUP BY expression of the query is not computed from the groups of the view
 Note	1105	mview_rewrite: query at character 82: the query is not used: set operations
-Note	4294	The query is answered from materialized views: WITH a AS (SELECT `by_cust`.`mv$g0` AS `o_custkey`, CAST(COALESCE(SUM(`by_cust`.`mv$count`),0) AS SIGNED) AS `n` FROM `test`.`by_cust` `by_cust` GROUP BY `by_cust`.`mv$g0`),
+Note	4294	Executed the rewritten query: WITH a AS (SELECT `by_cust`.`mv$g0` AS `o_custkey`, CAST(COALESCE(SUM(`by_cust`.`mv$count`),0) AS SIGNED) AS `n` FROM `test`.`by_cust` `by_cust` GROUP BY `by_cust`.`mv$g0`),
 r AS (SELECT r_orderkey, r_amount FROM returned UNION SELECT 1, 1)
 SELECT * FROM a, r WHERE r_orderkey = o_custkey
 SET SESSION mview_rewrite_trace = OFF;

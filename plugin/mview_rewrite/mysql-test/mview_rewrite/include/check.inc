@@ -57,8 +57,8 @@ perl;
     @lines= sort(@lines) unless $ENV{CHECK_ORDERED};
     push(@rows, join('', $head, @lines));
     my (undef, @warnings)= split(/^/m, shift(@parts));
-    push(@notes, join('', map { /answered from materialized views: (.*)/s ? $1 : () } @warnings));
-    push(@others, join('', grep { !/answered from materialized views: / } @warnings));
+    push(@notes, join('', map { /Executed the rewritten query: (.*)/s ? $1 : () } @warnings));
+    push(@others, join('', grep { !/Executed the rewritten query: / } @warnings));
   }
   print $notes[0] eq '' ? "# not rewritten\n" : "# rewritten: $notes[0]";
   my @how= ('rewritten', 'without the filter tree', 'prepared', 'executed again');

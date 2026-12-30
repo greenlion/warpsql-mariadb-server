@@ -43,7 +43,7 @@ connect  reader, localhost, root,,;
 SELECT product, AVG(amount) FROM sales WHERE region IN ('north', 'south') GROUP BY product;
 SHOW WARNINGS;
 Level	Code	Message
-Note	4294	The query is answered from materialized views: SELECT `sales_by_region`.`mv$g1` AS `product`, (SUM(`sales_by_region`.`mv$s1`) / NULLIF(SUM(`sales_by_region`.`mv$s0`),0)) AS `AVG(amount)` FROM `test`.`sales_by_region` `sales_by_region` WHERE (`sales_by_region`.`mv$g0` in ('north','south')) GROUP BY `sales_by_region`.`mv$g1`
+Note	4294	Executed the rewritten query: SELECT `sales_by_region`.`mv$g1` AS `product`, (SUM(`sales_by_region`.`mv$s1`) / NULLIF(SUM(`sales_by_region`.`mv$s0`),0)) AS `AVG(amount)` FROM `test`.`sales_by_region` `sales_by_region` WHERE (`sales_by_region`.`mv$g0` in ('north','south')) GROUP BY `sales_by_region`.`mv$g1`
 connection locker;
 UNLOCK TABLES;
 connection writer;

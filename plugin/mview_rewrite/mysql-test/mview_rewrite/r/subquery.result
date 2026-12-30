@@ -96,7 +96,7 @@ SHOW WARNINGS;
 Level	Code	Message
 Note	1105	mview_rewrite: the query is not used: subqueries or derived tables
 Note	1105	mview_rewrite: query at character 48: view `test`.`by_cust`: matches: SELECT `by_cust`.`mv$g0` AS `o_custkey` FROM `test`.`by_cust` `by_cust` GROUP BY `by_cust`.`mv$g0` HAVING (CAST(COALESCE(SUM(`by_cust`.`mv$count`),0) AS SIGNED) > 7)
-Note	4294	The query is answered from materialized views: SELECT c_name FROM customer WHERE c_custkey IN (SELECT `by_cust`.`mv$g0` AS `o_custkey` FROM `test`.`by_cust` `by_cust` GROUP BY `by_cust`.`mv$g0` HAVING (CAST(COALESCE(SUM(`by_cust`.`mv$count`),0) AS SIGNED) > 7)) AND c_nation = (SELECT MIN(c_nation) FROM customer)
+Note	4294	Executed the rewritten query: SELECT c_name FROM customer WHERE c_custkey IN (SELECT `by_cust`.`mv$g0` AS `o_custkey` FROM `test`.`by_cust` `by_cust` GROUP BY `by_cust`.`mv$g0` HAVING (CAST(COALESCE(SUM(`by_cust`.`mv$count`),0) AS SIGNED) > 7)) AND c_nation = (SELECT MIN(c_nation) FROM customer)
 SET SESSION mview_rewrite_trace = OFF;
 # INSERT ... SELECT, UPDATE and DELETE are not rewritten
 CREATE TABLE copy (k INT);

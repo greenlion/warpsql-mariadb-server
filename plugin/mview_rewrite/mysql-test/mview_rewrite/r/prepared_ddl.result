@@ -1,0 +1,60 @@
+#
+# The view of a prepared statement is made again after the statement on
+# it was found valid, and before it opens the view
+#
+SET default_storage_engine=InnoDB;
+CREATE TABLE s (id INT PRIMARY KEY, region VARCHAR(10) NOT NULL,
+amount DECIMAL(10,2) NOT NULL);
+INSERT INTO s VALUES (1, 'north', 10), (2, 'north', 5.5), (3, 'south', 7.25);
+CREATE MATERIALIZED VIEW v REFRESH MANUAL AS
+SELECT region, COUNT(*) AS n, SUM(amount) AS total FROM s GROUP BY region;
+connect  con1,localhost,root;
+SET mview_rewrite_use_manual_views = ON;
+PREPARE p FROM 'SELECT region, SUM(amount) FROM s GROUP BY region ORDER BY region';
+EXECUTE p;
+region	SUM(amount)
+north	15.50
+south	7.25
+Warnings:
+Note	4294	Executed the rewritten query: SELECT `v`.`mv$g0` AS `region`, `v`.`mv$s1` AS `SUM(amount)` FROM `test`.`v` `v` ORDER BY `v`.`mv$g0`
+SHOW WARNINGS;
+Level	Code	Message
+Note	4294	Executed the rewritten query: SELECT `v`.`mv$g0` AS `region`, `v`.`mv$s1` AS `SUM(amount)` FROM `test`.`v` `v` ORDER BY `v`.`mv$g0`
+SET debug_sync = 'before_open_table_get_mdl_lock SIGNAL at_open WAIT_FOR go';
+EXECUTE p;
+connection default;
+SET debug_sync = 'now WAIT_FOR at_open';
+DROP MATERIALIZED VIEW v;
+CREATE MATERIALIZED VIEW v REFRESH MANUAL AS
+SELECT region, SUM(amount) AS total, COUNT(*) AS n, MIN(id) AS first_id
+FROM s GROUP BY region;
+# not in the view: shows which statement was executed
+INSERT INTO s VALUES (4, 'south', 1000);
+SET debug_sync = 'now SIGNAL go';
+connection con1;
+# Rewritten again, for the new view: one note
+region	SUM(amount)
+north	15.50
+south	7.25
+Warnings:
+Note	4294	Executed the rewritten query: SELECT `v`.`mv$g0` AS `region`, `v`.`mv$s1` AS `SUM(amount)` FROM `test`.`v` `v` ORDER BY `v`.`mv$g0`
+SHOW WARNINGS;
+Level	Code	Message
+Note	4294	Executed the rewritten query: SELECT `v`.`mv$g0` AS `region`, `v`.`mv$s1` AS `SUM(amount)` FROM `test`.`v` `v` ORDER BY `v`.`mv$g0`
+# Executed and counted once
+counted
+1
+# The view is gone: the original statement, and no note
+connection default;
+DROP MATERIALIZED VIEW v;
+connection con1;
+EXECUTE p;
+region	SUM(amount)
+north	15.50
+south	1007.25
+SHOW WARNINGS;
+Level	Code	Message
+disconnect con1;
+connection default;
+SET debug_sync = 'RESET';
+DROP TABLE s;

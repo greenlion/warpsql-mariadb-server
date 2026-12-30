@@ -19,7 +19,7 @@
   The plugin MVIEW_REWRITE answers SELECT statements from materialized views.
   See mview_rewrite.h for the algorithm. The server calls it for every SELECT
   that is parsed, and for the prepared ones when they are executed
-  (Mview_rewriter in sql/mview.h).
+  (include/mysql/plugin_query_rewrite.h).
 
   The registry: the definitions of the views are read (mview_load_all()) and
   analysed in a thread of the plugin with its own session, whenever
@@ -37,7 +37,7 @@
 */
 
 #include "mview_rewrite.h"
-#include "mysql/plugin.h"
+#include "mysql/plugin_query_rewrite.h"
 #include "log.h"
 #include "mysqld.h"
 #include "sql_base.h"
@@ -551,53 +551,99 @@ static const char *check_session(THD *thd)
 }
 
 
-class Rewriter final :public Mview_rewriter
+/** Explain in a note why the statement is not executed rewritten */
+static void trace(THD *thd, const char *why)
 {
-public:
-  bool may_rewrite(THD *thd, Mview_rewrite_state *state) override;
-  bool rewrite(THD *thd, LEX *lex, const char *text, size_t length,
-               bool prepared, Mview_rewrite *result) override;
-  bool is_valid(THD *thd, const Mview_rewrite &rewrite) override;
-  void executed() override { st_rewritten++; }
-  void trace(THD *thd, const char *why) override
-  {
-    if (THDVAR(thd, trace))
-      push_note(thd, std::string("not rewritten: ") + why);
-  }
-};
-
-
-bool Rewriter::may_rewrite(THD *thd, Mview_rewrite_state *state)
-{
-  if (!THDVAR(thd, enabled))
-    return false;
-  if (const char *why= check_session(thd))
-  {
-    trace(thd, why);
-    return false;
-  }
-  st_statements++;
-  if (no_views_version == mview_registry_version)
-    return false;
-  state->registry= mview_registry_version;
-  state->maintained= mview_maintained_version;
-  state->session= THDVAR(thd, use_manual_views) |
-                  THDVAR(thd, use_foreign_keys) << 1 |
-                  THDVAR(thd, use_filter_tree) << 2 |
-                  THDVAR(thd, partial) << 3 | THDVAR(thd, trace) << 4 |
-                  is_utc(thd->variables.time_zone) << 5 |
-                  is_default_concat_length(thd) << 6;
-  return true;
+  if (THDVAR(thd, trace))
+    push_note(thd, std::string("not rewritten: ") + why);
 }
 
 
-bool Rewriter::rewrite(THD *thd, LEX *lex, const char *text, size_t length,
-                       bool prepared, Mview_rewrite *result)
+/**
+  What is_valid() needs to know about a rewrite, in one piece of memory: a
+  byte for Rewrite::synchronous, and the strings of the tables, each one after
+  its length (they may have any bytes).
+*/
+static std::string pack(const Rewrite &rewrite)
 {
+  std::string data(1, rewrite.synchronous ? '\1' : '\0');
+  for (const Rewrite::Table &table : rewrite.tables)
+    for (const std::string *s : {&table.db, &table.name, &table.version})
+    {
+      const size_t length= s->length();
+      data.append(reinterpret_cast<const char*>(&length), sizeof(length));
+      data.append(*s);
+    }
+  return data;
+}
+
+
+static std::vector<Rewrite::Table> unpack_tables(const char *data,
+                                                 const char *end)
+{
+  std::vector<Rewrite::Table> tables;
+  const auto next= [&]
+  {
+    size_t length;
+    memcpy(&length, data, sizeof(length));
+    data+= sizeof(length);
+    const std::string s(data, length);
+    data+= length;
+    return s;
+  };
+  while (data < end)
+  {
+    Rewrite::Table table;
+    table.db= next();
+    table.name= next();
+    table.version= next();
+    tables.push_back(std::move(table));
+  }
+  return tables;
+}
+
+
+static int may_rewrite(MYSQL_THD thd,
+                       unsigned long long state[MYSQL_QUERY_REWRITE_STATE_SIZE])
+{
+  if (!THDVAR(thd, enabled))
+    return 0;
+  if (const char *why= check_session(thd))
+  {
+    trace(thd, why);
+    return 0;
+  }
+  st_statements++;
+  if (no_views_version == mview_registry_version)
+    return 0;
+  state[0]= mview_registry_version;
+  state[1]= mview_maintained_version;
+  state[2]= THDVAR(thd, use_manual_views) |
+            THDVAR(thd, use_foreign_keys) << 1 |
+            THDVAR(thd, use_filter_tree) << 2 |
+            THDVAR(thd, partial) << 3 | THDVAR(thd, trace) << 4 |
+            is_utc(thd->variables.time_zone) << 5 |
+            is_default_concat_length(thd) << 6;
+  return 1;
+}
+
+
+/** The rewrite of a statement that is not a prepared one, until the server
+    has used it */
+static thread_local const char *direct_rewrite= nullptr;
+
+
+static int rewrite(MYSQL_THD thd, const st_mysql_query_rewrite_query *query,
+                   st_mysql_query_rewrite_result *result)
+{
+  const bool prepared= query->flags & MYSQL_QUERY_REWRITE_PREPARED;
+  direct_rewrite= nullptr;
   /* wait for a load only if no lock of ours can hold anyone up */
   const bool can_wait= !thd->mdl_context.has_locks() &&
                        !thd->in_active_multi_stmt_transaction();
   Options options;
+  /* The rewrite of a prepared statement does not depend on what the session
+     has committed: is_valid() looks at that */
   options.sync_current= prepared || mview_session_is_applied(thd);
   options.use_manual= THDVAR(thd, use_manual_views);
   options.session_utc= is_utc(thd->variables.time_zone);
@@ -610,6 +656,7 @@ bool Rewriter::rewrite(THD *thd, LEX *lex, const char *text, size_t length,
   std::shared_ptr<const Registry> registry;
   std::vector<std::string> notes;
   Counters counters;
+  Rewrite found;
   bool rewritten= false;
   /* Again, if the foreign keys of a table have to be read again */
   for (uint i= 0; i < 2; i++)
@@ -619,78 +666,120 @@ bool Rewriter::rewrite(THD *thd, LEX *lex, const char *text, size_t length,
     if (!registry)
     {
       trace(thd, "the materialized views are being loaded");
-      result->try_again= true;
-      return false;
+      result->retry= true;
+      return 0;
     }
     if (registry->views.empty() && registry->text_views.empty())
-      return false;
+      return 0;
     notes.clear();
-    *result= Mview_rewrite();
+    found= Rewrite();
     Catalog catalog(thd, &registry->foreign_keys);
-    rewritten= rewrite_statement(thd, lex, text, length, prepared, *registry,
-                                 &catalog, options, result, &notes, &counters);
-    result->try_again= !rewritten && catalog.is_incomplete();
+    rewritten= rewrite_statement(thd, thd->lex, query->text.str,
+                                 query->text.length, prepared, *registry,
+                                 &catalog, options, &found, &notes, &counters);
+    result->retry= !rewritten && catalog.is_incomplete();
     if (!catalog.is_outdated())
       break;
   }
   st_candidates+= counters.candidates;
   for (const std::string &note : notes)
     push_note(thd, note);
-  return rewritten;
+  if (!rewritten)
+    return 0;
+
+  const std::string data= pack(found);
+  const size_t params_size= found.params.size() * sizeof(unsigned);
+  result->text.length= found.sql.length();
+  result->text.str= thd->strmake(found.sql.data(), found.sql.length());
+  /* Not NULL, which is for the same parameters in the same order */
+  unsigned *params= reinterpret_cast<unsigned*>(thd->alloc(params_size + 1));
+  result->data= thd->memdup(data.data(), data.length());
+  result->data_length= data.length();
+  if (!result->text.str || !params || !result->data)
+    return 0;
+  if (params_size)
+    memcpy(params, found.params.data(), params_size);
+  result->params= params;
+  result->param_count= (unsigned) found.params.size();
+  if (!prepared)
+    direct_rewrite= result->text.str;
+  return 1;
 }
 
 
-bool Rewriter::is_valid(THD *thd, const Mview_rewrite &rewrite)
+static int is_valid(MYSQL_THD thd, const void *data, size_t data_length)
 {
-  if (rewrite.synchronous && !mview_session_is_applied(thd))
+  const char *packed= static_cast<const char*>(data);
+  if (*packed && !mview_session_is_applied(thd))
   {
     trace(thd, "the MVIEW_REFRESH daemon has not applied the last "
                "transaction of this session yet");
-    return false;
+    return 0;
   }
   /* This statement would fail, or have other columns */
   Catalog catalog(thd, (const Foreign_key_map*) nullptr);
-  for (const Mview_rewrite::Table &table : rewrite.tables)
+  for (const Rewrite::Table &table : unpack_tables(packed + 1,
+                                                   packed + data_length))
   {
     const Table_info *info= catalog.get(table.db, table.name);
     if (!info || info->version != table.version)
     {
       trace(thd, "a table is locked or has changed");
-      return false;
+      return 0;
     }
     if (is_temporary(thd, table.db, table.name))
     {
       trace(thd, "the session has a temporary table with the name of a table");
-      return false;
+      return 0;
     }
     if (!can_select(thd, table.db, table.name))
     {
       trace(thd, "no SELECT privilege on a table or a view");
-      return false;
+      return 0;
     }
   }
-  return true;
+  return 1;
+}
+
+
+static void executed(MYSQL_THD)
+{
+  direct_rewrite= nullptr;
+  st_rewritten++;
+}
+
+
+static void rejected(MYSQL_THD thd, const char *reason)
+{
+  if (direct_rewrite)
+  {
+    /* Only the columns or a changed table can be in the way of others */
+    sql_print_error("MVIEW_REWRITE: the statement on the materialized views "
+                    "is not used, %s: %s", reason, direct_rewrite);
+    direct_rewrite= nullptr;
+    DBUG_ASSERT(0);
+  }
+  trace(thd, (std::string("the statement on the materialized views is not "
+                          "used: ") + reason).c_str());
 }
 
 /* ------------------------------------------------------------------ */
 /* The plugin                                                          */
 /* ------------------------------------------------------------------ */
 
-static Rewriter rewriter;
-
 static int mview_rewrite_init(void *)
 {
   if (opt_bootstrap)
     return 0;
   loader.stopping= false;
-  mview_set_rewriter(&rewriter);
   return 0;
 }
 
 
+/** No session uses the plugin any more */
+
 static int mview_rewrite_deinit(void *)
 {
-  mview_set_rewriter(NULL);             // no session uses it after this
   bool join;
   {
     std::unique_lock<std::mutex> lock(loader.mutex);
@@ -706,12 +795,19 @@ static int mview_rewrite_deinit(void *)
 }
 
 
-static struct st_mysql_daemon mview_rewrite_plugin=
-{ MYSQL_DAEMON_INTERFACE_VERSION };
+static struct st_mariadb_query_rewrite mview_rewrite_plugin=
+{
+  MariaDB_QUERY_REWRITE_INTERFACE_VERSION,
+  may_rewrite,
+  rewrite,
+  is_valid,
+  executed,
+  rejected
+};
 
 maria_declare_plugin(mview_rewrite)
 {
-  MYSQL_DAEMON_PLUGIN,
+  MariaDB_QUERY_REWRITE_PLUGIN,
   &mview_rewrite_plugin,
   "MVIEW_REWRITE",
   "Justin Swanhart and contributors",

@@ -10,8 +10,8 @@ is the algorithm of
 
   INSTALL SONAME 'mview_rewrite';
 
-A rewritten statement has the note "The query is answered from materialized
-views: ..." with the SQL that was executed, and EXPLAIN shows its plan.
+A rewritten statement has the note "Executed the rewritten query: ..." with the
+SQL that was executed, and EXPLAIN shows its plan.
 SET mview_rewrite_trace=ON adds notes on why each view is used or not.
 
 

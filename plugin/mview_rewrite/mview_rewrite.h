@@ -578,12 +578,28 @@ struct Counters
   uint64_t candidates{0};  ///< views tested in full
 };
 
+/** A statement that reads materialized views in the place of base tables */
+struct Rewrite
+{
+  std::string sql;
+  /// The parameter of the original statement for every parameter of sql
+  std::vector<unsigned> params;
+  /// A SYNCHRONOUS view is read
+  bool synchronous= false;
+  struct Table
+  {
+    std::string db, name, version;
+  };
+  /// The views, and the base tables that they replace
+  std::vector<Table> tables;
+};
+
 /** The query block that replaces another one */
 struct Block_rewrite
 {
   std::string sql;  ///< with the markers of parameters
   bool synchronous{false};
-  std::vector<Mview_rewrite::Table> tables;
+  std::vector<Rewrite::Table> tables;
 };
 
 /**
@@ -610,7 +626,7 @@ bool rewrite_block(THD *thd, const Block_context &context, SELECT_LEX *sl,
 bool rewrite_statement(THD *thd, LEX *lex, const char *text, size_t length,
                        bool prepared, const Registry &registry,
                        Catalog *catalog, const Options &options,
-                       Mview_rewrite *result, std::vector<std::string> *notes,
+                       Rewrite *result, std::vector<std::string> *notes,
                        Counters *counters);
 
 /** Does the session have a temporary table with this name? */

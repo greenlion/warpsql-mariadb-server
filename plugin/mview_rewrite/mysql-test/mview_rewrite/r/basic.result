@@ -231,10 +231,10 @@ SELECT o_custkey, COUNT(*) FROM orders WHERE o_custkey = 1 GROUP BY o_custkey;
 o_custkey	COUNT(*)
 1	4
 Warnings:
-Note	4294	The query is answered from materialized views: SELECT `v5`.`mv$g0` AS `o_custkey`, CAST(COALESCE(SUM(`v5`.`mv$count`),0) AS SIGNED) AS `COUNT(*)` FROM `test`.`v5` `v5` WHERE (`v5`.`mv$g0` = 1) GROUP BY `v5`.`mv$g0`
+Note	4294	Executed the rewritten query: SELECT `v5`.`mv$g0` AS `o_custkey`, CAST(COALESCE(SUM(`v5`.`mv$count`),0) AS SIGNED) AS `COUNT(*)` FROM `test`.`v5` `v5` WHERE (`v5`.`mv$g0` = 1) GROUP BY `v5`.`mv$g0`
 SHOW WARNINGS;
 Level	Code	Message
-Note	4294	The query is answered from materialized views: SELECT `v5`.`mv$g0` AS `o_custkey`, CAST(COALESCE(SUM(`v5`.`mv$count`),0) AS SIGNED) AS `COUNT(*)` FROM `test`.`v5` `v5` WHERE (`v5`.`mv$g0` = 1) GROUP BY `v5`.`mv$g0`
+Note	4294	Executed the rewritten query: SELECT `v5`.`mv$g0` AS `o_custkey`, CAST(COALESCE(SUM(`v5`.`mv$count`),0) AS SIGNED) AS `COUNT(*)` FROM `test`.`v5` `v5` WHERE (`v5`.`mv$g0` = 1) GROUP BY `v5`.`mv$g0`
 COMMIT;
 # prepared statements are
 PREPARE s FROM 'SELECT o_custkey, COUNT(*) FROM orders WHERE o_custkey = 1 GROUP BY o_custkey';
@@ -242,17 +242,17 @@ EXECUTE s;
 o_custkey	COUNT(*)
 1	4
 Warnings:
-Note	4294	The query is answered from materialized views: SELECT `v5`.`mv$g0` AS `o_custkey`, CAST(COALESCE(SUM(`v5`.`mv$count`),0) AS SIGNED) AS `COUNT(*)` FROM `test`.`v5` `v5` WHERE (`v5`.`mv$g0` = 1) GROUP BY `v5`.`mv$g0`
+Note	4294	Executed the rewritten query: SELECT `v5`.`mv$g0` AS `o_custkey`, CAST(COALESCE(SUM(`v5`.`mv$count`),0) AS SIGNED) AS `COUNT(*)` FROM `test`.`v5` `v5` WHERE (`v5`.`mv$g0` = 1) GROUP BY `v5`.`mv$g0`
 SHOW WARNINGS;
 Level	Code	Message
-Note	4294	The query is answered from materialized views: SELECT `v5`.`mv$g0` AS `o_custkey`, CAST(COALESCE(SUM(`v5`.`mv$count`),0) AS SIGNED) AS `COUNT(*)` FROM `test`.`v5` `v5` WHERE (`v5`.`mv$g0` = 1) GROUP BY `v5`.`mv$g0`
+Note	4294	Executed the rewritten query: SELECT `v5`.`mv$g0` AS `o_custkey`, CAST(COALESCE(SUM(`v5`.`mv$count`),0) AS SIGNED) AS `COUNT(*)` FROM `test`.`v5` `v5` WHERE (`v5`.`mv$g0` = 1) GROUP BY `v5`.`mv$g0`
 DEALLOCATE PREPARE s;
 # EXPLAIN shows the plan of the rewritten statement, with the view
 EXPLAIN SELECT o_custkey, COUNT(*) FROM orders WHERE o_custkey = 1 GROUP BY o_custkey;
 id	select_type	table	type	possible_keys	key	key_len	ref	rows	Extra
 1	SIMPLE	v5	ref	mv$ix_group	mv$ix_group	5	const	1	
 Warnings:
-Note	4294	The query is answered from materialized views: EXPLAIN SELECT `v5`.`mv$g0` AS `o_custkey`, CAST(COALESCE(SUM(`v5`.`mv$count`),0) AS SIGNED) AS `COUNT(*)` FROM `test`.`v5` `v5` WHERE (`v5`.`mv$g0` = 1) GROUP BY `v5`.`mv$g0`
+Note	4294	Executed the rewritten query: EXPLAIN SELECT `v5`.`mv$g0` AS `o_custkey`, CAST(COALESCE(SUM(`v5`.`mv$count`),0) AS SIGNED) AS `COUNT(*)` FROM `test`.`v5` `v5` WHERE (`v5`.`mv$g0` = 1) GROUP BY `v5`.`mv$g0`
 # A SYNCHRONOUS view is used only while the MVIEW_REFRESH daemon keeps it
 # current (the daemon is not loaded here)
 CREATE MATERIALIZED VIEW v6 AS
@@ -287,7 +287,7 @@ g	SUM(v)
 2	30
 Warnings:
 Note	1105	mview_rewrite: view `mvr`.`tv`: matches: SELECT `tv`.`mv$g0` AS `g`, `tv`.`mv$s1` AS `SUM(v)` FROM `mvr`.`tv` `tv` ORDER BY `tv`.`mv$g0`
-Note	4294	The query is answered from materialized views: SELECT `tv`.`mv$g0` AS `g`, `tv`.`mv$s1` AS `SUM(v)` FROM `mvr`.`tv` `tv` ORDER BY `tv`.`mv$g0`
+Note	4294	Executed the rewritten query: SELECT `tv`.`mv$g0` AS `g`, `tv`.`mv$s1` AS `SUM(v)` FROM `mvr`.`tv` `tv` ORDER BY `tv`.`mv$g0`
 # without SELECT on the base table the statement fails as before
 connection default;
 REVOKE SELECT ON mvr.t FROM mvr_user;

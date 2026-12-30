@@ -29,6 +29,14 @@ static mysql_prlock_t LOCK_query_rewrite;
 static const st_plugin_int *loaded_plugins[MAX_QUERY_REWRITE_PLUGINS];
 static uint plugins_version= 0;
 
+/**
+  The number of threads that change the list. Sessions do not use the plugins
+  then: there may always be one that does, and the change would never be made.
+  They cannot wait for it either, as they may have metadata locks that a
+  session that uses a plugin waits for.
+*/
+static std::atomic<uint> list_changes{0};
+
 /** SQL that a plugin executes, also in another THD, is not offered to it */
 static thread_local bool in_query_rewrite= false;
 
@@ -42,6 +50,20 @@ void query_rewrite_init()
 void query_rewrite_destroy()
 {
   mysql_prlock_destroy(&LOCK_query_rewrite);
+}
+
+
+static void lock_plugin_list()
+{
+  list_changes++;
+  mysql_prlock_wrlock(&LOCK_query_rewrite);
+}
+
+
+static void unlock_plugin_list()
+{
+  mysql_prlock_unlock(&LOCK_query_rewrite);
+  list_changes--;
 }
 
 
@@ -61,7 +83,7 @@ int initialize_query_rewrite_plugin(void *plugin_)
     if (int error= plugin->plugin->init(plugin))
       return error;
 
-  mysql_prlock_wrlock(&LOCK_query_rewrite);
+  lock_plugin_list();
   const uint count= query_rewrite_plugins;
   const bool full= count == MAX_QUERY_REWRITE_PLUGINS;
   if (!full)
@@ -70,7 +92,7 @@ int initialize_query_rewrite_plugin(void *plugin_)
     query_rewrite_plugins= count + 1;
     plugins_version++;
   }
-  mysql_prlock_unlock(&LOCK_query_rewrite);
+  unlock_plugin_list();
   if (full)
   {
     sql_print_error("Plugin '%s': there are already %u query rewrite plugins",
@@ -85,20 +107,20 @@ int initialize_query_rewrite_plugin(void *plugin_)
 int finalize_query_rewrite_plugin(void *plugin_)
 {
   st_plugin_int *plugin= static_cast<st_plugin_int*>(plugin_);
-  mysql_prlock_wrlock(&LOCK_query_rewrite);     // no session uses it after this
+  lock_plugin_list();                   // no session uses it after this
   uint kept= 0;
   for (uint i= 0; i < query_rewrite_plugins; i++)
     if (loaded_plugins[i] != plugin)
       loaded_plugins[kept++]= loaded_plugins[i];
   query_rewrite_plugins= kept;
   plugins_version++;
-  mysql_prlock_unlock(&LOCK_query_rewrite);
+  unlock_plugin_list();
   return plugin->plugin->deinit ? plugin->plugin->deinit(plugin) : 0;
 }
 
 
 Query_rewriter::Query_rewriter()
- :m_locked(query_rewrite_is_active() && !in_query_rewrite)
+ :m_locked(query_rewrite_is_active() && !in_query_rewrite && !list_changes)
 {
   if (m_locked)
   {

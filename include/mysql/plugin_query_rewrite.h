@@ -51,7 +51,8 @@
    Functions that are optional can be NULL. All of them are called by the
    thread of the client, and by many threads at the same time. UNINSTALL waits
    for them, so they should not wait for long. SQL that they execute is not
-   offered to the plugins.
+   offered to the plugins. While a plugin of this type is loaded or unloaded,
+   statements are executed as they are.
 
    Results in the query cache are found by the text of the original statement,
    before the plugins are asked. The result of a rewritten statement is not

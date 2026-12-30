@@ -1,0 +1,29 @@
+--echo #
+--echo # Rewritten statements in the binary protocol and the query cache
+--echo #
+--source include/not_embedded.inc
+--source include/have_query_cache.inc
+
+create table t1 (a int, b varchar(10));
+insert into t1 values (1, 'one'), (2, 'two');
+create table t2 (a int, b varchar(10));
+insert into t2 values (1, 'ONE'), (2, 'TWO');
+--replace_result .dll .so
+install soname 'query_rewrite_example';
+set @save_type= @@global.query_cache_type, @save_size= @@global.query_cache_size;
+set global query_cache_type= on, global query_cache_size= 1048576;
+set query_cache_type= on;
+
+--disable_warnings
+set query_rewrite_example_query= 'select a, b from t1 order by a';
+set query_rewrite_example_replacement= 'select a, b from t2 order by a';
+select a, b from t1 order by a;
+--echo # The new result was not stored
+set query_rewrite_example_query= '';
+select a, b from t1 order by a;
+--enable_warnings
+
+set global query_cache_type= @save_type, global query_cache_size= @save_size;
+--replace_result .dll .so
+uninstall soname 'query_rewrite_example';
+drop table t1, t2;

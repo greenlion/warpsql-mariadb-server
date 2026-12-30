@@ -1,0 +1,26 @@
+#
+# Rewritten statements in the binary protocol and the query cache
+#
+create table t1 (a int, b varchar(10));
+insert into t1 values (1, 'one'), (2, 'two');
+create table t2 (a int, b varchar(10));
+insert into t2 values (1, 'ONE'), (2, 'TWO');
+install soname 'query_rewrite_example';
+set @save_type= @@global.query_cache_type, @save_size= @@global.query_cache_size;
+set global query_cache_type= on, global query_cache_size= 1048576;
+set query_cache_type= on;
+set query_rewrite_example_query= 'select a, b from t1 order by a';
+set query_rewrite_example_replacement= 'select a, b from t2 order by a';
+select a, b from t1 order by a;
+a	b
+1	ONE
+2	TWO
+# The new result was not stored
+set query_rewrite_example_query= '';
+select a, b from t1 order by a;
+a	b
+1	one
+2	two
+set global query_cache_type= @save_type, global query_cache_size= @save_size;
+uninstall soname 'query_rewrite_example';
+drop table t1, t2;

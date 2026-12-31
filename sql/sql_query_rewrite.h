@@ -25,10 +25,7 @@
 #include <atomic>
 #include <functional>
 #include <mysql/plugin_query_rewrite.h>
-#include "my_alloc.h"
-
-class THD;
-struct LEX;
+#include "sql_class.h"
 
 #define MAX_QUERY_REWRITE_PLUGINS 8
 
@@ -90,6 +87,8 @@ public:
   bool rewrite(THD *thd, const Query_rewrite_state &state,
                const LEX_CSTRING &text, uint flags, uint param_count,
                MEM_ROOT *root, Query_rewrite *result) const;
+  /** Can the plugins be used, and are they those of the state */
+  bool is_same_list(const Query_rewrite_state &state) const;
   bool is_valid(THD *thd, const Query_rewrite &rewrite) const;
   /** @param state  of the time of the rewrite: the plugin may be gone */
   void executed(THD *thd, const Query_rewrite &rewrite,
@@ -109,8 +108,20 @@ public:
 class Query_rewrite_attempt
 {
   uint m_packets;
+  bool m_invalid= false;
   static uint packets(THD *thd);
 public:
+  /** Set only for statements that are not prepared ones: those were validated,
+      and notice a change of their tables themselves */
+  const Query_rewrite *rewrite= nullptr;
+  const Query_rewrite_state *state= nullptr;
+  /**
+    The tables are open and locked: is the statement still valid.
+    @retval true  no; an error is set, and is_invalid() is true
+  */
+  bool check(THD *thd);
+  /** It was not executed, as it was not valid any more */
+  bool is_invalid() const { return m_invalid; }
   Query_rewrite_attempt(THD *thd) :m_packets(packets(thd)) {}
   /**
     A table or a column does not exist, and the statement had no effect.
@@ -128,6 +139,19 @@ void query_rewrite_destroy();
   @returns as mysql_execute_command()
 */
 int query_rewrite_execute(THD *thd);
+
+/**
+  To be called when a SELECT has opened and locked its tables.
+  @retval true  do not execute it: error (query_rewrite_execute() handles it)
+*/
+static inline bool query_rewrite_tables_are_open(THD *thd)
+{
+  Query_rewrite_attempt *attempt= thd->m_query_rewrite_attempt;
+  if (likely(!attempt))
+    return false;
+  thd->m_query_rewrite_attempt= nullptr;        // not for other statements
+  return attempt->check(thd);
+}
 
 /** Note the statement that is executed */
 void push_query_rewrite_note(THD *thd, const LEX_CSTRING &sql);

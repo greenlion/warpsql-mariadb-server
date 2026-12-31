@@ -88,8 +88,53 @@ SET debug_sync = 'now SIGNAL go';
 --connection con1
 --reap
 SHOW WARNINGS;
+
+--echo # It has the same columns, and other rows
+--connection default
+DROP MATERIALIZED VIEW v;
+CREATE MATERIALIZED VIEW v REFRESH MANUAL AS
+  SELECT region, COUNT(*) AS n, SUM(amount) AS total FROM s GROUP BY region;
+--connection con1
+let $i = 3;
+while ($i)
+{
+  --connection con1
+  --echo # (rewritten, as nothing changes)
+  SELECT region, SUM(amount) FROM s GROUP BY region ORDER BY region;
+  SET debug_sync = 'before_open_table_get_mdl_lock SIGNAL at_open WAIT_FOR go';
+  if ($i == 3)
+  {
+    --send SELECT region, SUM(amount) FROM s GROUP BY region ORDER BY region
+  }
+  if ($i == 2)
+  {
+    --send SELECT * FROM (SELECT region, SUM(amount) FROM s GROUP BY region) t ORDER BY region
+  }
+  if ($i == 1)
+  {
+    BEGIN;
+    --send SELECT region, SUM(amount) FROM s GROUP BY region ORDER BY region
+  }
+  --connection default
+  SET debug_sync = 'now WAIT_FOR at_open';
+  DROP MATERIALIZED VIEW v;
+  CREATE MATERIALIZED VIEW v REFRESH MANUAL AS
+    SELECT region, COUNT(*) AS n, SUM(amount) AS total FROM s
+    WHERE amount < 10 GROUP BY region;
+  SET debug_sync = 'now SIGNAL go';
+  --connection con1
+  --reap
+  SHOW WARNINGS;
+  COMMIT;
+  --connection default
+  DROP MATERIALIZED VIEW v;
+  CREATE MATERIALIZED VIEW v REFRESH MANUAL AS
+    SELECT region, COUNT(*) AS n, SUM(amount) AS total FROM s GROUP BY region;
+  dec $i;
+}
+--connection con1
 --let $after = query_get_value(SHOW STATUS LIKE 'mview_rewrite_rewritten', Value, 1)
---echo # None of these is counted
+--echo # Only the three where nothing changed are counted
 --disable_query_log
 eval SELECT $after - $before AS counted;
 --enable_query_log

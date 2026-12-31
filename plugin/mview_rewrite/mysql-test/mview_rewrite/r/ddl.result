@@ -105,9 +105,101 @@ north	15.50
 south	12007.25
 SHOW WARNINGS;
 Level	Code	Message
-# None of these is counted
+# It has the same columns, and other rows
+connection default;
+DROP MATERIALIZED VIEW v;
+CREATE MATERIALIZED VIEW v REFRESH MANUAL AS
+SELECT region, COUNT(*) AS n, SUM(amount) AS total FROM s GROUP BY region;
+connection con1;
+connection con1;
+# (rewritten, as nothing changes)
+SELECT region, SUM(amount) FROM s GROUP BY region ORDER BY region;
+region	SUM(amount)
+north	15.50
+south	12007.25
+Warnings:
+Note	4294	Executed the rewritten query: SELECT `v`.`mv$g0` AS `region`, `v`.`mv$s1` AS `SUM(amount)` FROM `test`.`v` `v` ORDER BY `v`.`mv$g0`
+SET debug_sync = 'before_open_table_get_mdl_lock SIGNAL at_open WAIT_FOR go';
+SELECT region, SUM(amount) FROM s GROUP BY region ORDER BY region;
+connection default;
+SET debug_sync = 'now WAIT_FOR at_open';
+DROP MATERIALIZED VIEW v;
+CREATE MATERIALIZED VIEW v REFRESH MANUAL AS
+SELECT region, COUNT(*) AS n, SUM(amount) AS total FROM s
+WHERE amount < 10 GROUP BY region;
+SET debug_sync = 'now SIGNAL go';
+connection con1;
+region	SUM(amount)
+north	15.50
+south	12007.25
+SHOW WARNINGS;
+Level	Code	Message
+COMMIT;
+connection default;
+DROP MATERIALIZED VIEW v;
+CREATE MATERIALIZED VIEW v REFRESH MANUAL AS
+SELECT region, COUNT(*) AS n, SUM(amount) AS total FROM s GROUP BY region;
+connection con1;
+# (rewritten, as nothing changes)
+SELECT region, SUM(amount) FROM s GROUP BY region ORDER BY region;
+region	SUM(amount)
+north	15.50
+south	12007.25
+Warnings:
+Note	4294	Executed the rewritten query: SELECT `v`.`mv$g0` AS `region`, `v`.`mv$s1` AS `SUM(amount)` FROM `test`.`v` `v` ORDER BY `v`.`mv$g0`
+SET debug_sync = 'before_open_table_get_mdl_lock SIGNAL at_open WAIT_FOR go';
+SELECT * FROM (SELECT region, SUM(amount) FROM s GROUP BY region) t ORDER BY region;
+connection default;
+SET debug_sync = 'now WAIT_FOR at_open';
+DROP MATERIALIZED VIEW v;
+CREATE MATERIALIZED VIEW v REFRESH MANUAL AS
+SELECT region, COUNT(*) AS n, SUM(amount) AS total FROM s
+WHERE amount < 10 GROUP BY region;
+SET debug_sync = 'now SIGNAL go';
+connection con1;
+region	SUM(amount)
+north	15.50
+south	12007.25
+SHOW WARNINGS;
+Level	Code	Message
+COMMIT;
+connection default;
+DROP MATERIALIZED VIEW v;
+CREATE MATERIALIZED VIEW v REFRESH MANUAL AS
+SELECT region, COUNT(*) AS n, SUM(amount) AS total FROM s GROUP BY region;
+connection con1;
+# (rewritten, as nothing changes)
+SELECT region, SUM(amount) FROM s GROUP BY region ORDER BY region;
+region	SUM(amount)
+north	15.50
+south	12007.25
+Warnings:
+Note	4294	Executed the rewritten query: SELECT `v`.`mv$g0` AS `region`, `v`.`mv$s1` AS `SUM(amount)` FROM `test`.`v` `v` ORDER BY `v`.`mv$g0`
+SET debug_sync = 'before_open_table_get_mdl_lock SIGNAL at_open WAIT_FOR go';
+BEGIN;
+SELECT region, SUM(amount) FROM s GROUP BY region ORDER BY region;
+connection default;
+SET debug_sync = 'now WAIT_FOR at_open';
+DROP MATERIALIZED VIEW v;
+CREATE MATERIALIZED VIEW v REFRESH MANUAL AS
+SELECT region, COUNT(*) AS n, SUM(amount) AS total FROM s
+WHERE amount < 10 GROUP BY region;
+SET debug_sync = 'now SIGNAL go';
+connection con1;
+region	SUM(amount)
+north	15.50
+south	12007.25
+SHOW WARNINGS;
+Level	Code	Message
+COMMIT;
+connection default;
+DROP MATERIALIZED VIEW v;
+CREATE MATERIALIZED VIEW v REFRESH MANUAL AS
+SELECT region, COUNT(*) AS n, SUM(amount) AS total FROM s GROUP BY region;
+connection con1;
+# Only the three where nothing changed are counted
 counted
-0
+3
 disconnect con1;
 connection default;
 SET debug_sync = 'RESET';

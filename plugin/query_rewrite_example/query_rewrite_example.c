@@ -132,6 +132,7 @@ static void example_executed(MYSQL_THD thd __attribute__((unused)))
 
 
 static void example_rejected(MYSQL_THD thd __attribute__((unused)),
+                             int missing __attribute__((unused)),
                              const char *why)
 {
   rejected++;

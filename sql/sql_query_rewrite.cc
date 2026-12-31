@@ -247,7 +247,18 @@ void Query_rewriter::rejected(THD *thd, const Query_rewrite &rewrite,
 {
   const st_mariadb_query_rewrite *plugin= descriptor(rewrite.plugin);
   if (plugin->rejected)
-    plugin->rejected(thd, reason);
+    plugin->rejected(thd, 0, reason);
+}
+
+
+void Query_rewriter::missing(THD *thd, const Query_rewrite &rewrite,
+                             const Query_rewrite_state &state) const
+{
+  if (!m_locked || state.version != plugins_version)
+    return;
+  const st_mariadb_query_rewrite *plugin= descriptor(rewrite.plugin);
+  if (plugin->rejected)
+    plugin->rejected(thd, 1, "a table or a column of it does not exist");
 }
 
 
@@ -318,43 +329,105 @@ static bool parse_again(THD *thd, const char *sql, size_t length)
 }
 
 
-bool query_rewrite_statement(THD *thd)
+/** Go back to the statement of the client */
+static bool parse_original(THD *thd, bool more_results)
 {
-  Query_rewriter rewriter;
+  if (parse_again(thd, thd->query(), thd->query_length()))
+    return true;
+  if (more_results)
+    thd->lex->safe_to_cache_query= 0;
+  thd->lex->set_trg_event_type_for_tables();
+  return false;
+}
+
+
+int query_rewrite_execute(THD *thd)
+{
+  const bool more_results= thd->server_status & SERVER_MORE_RESULTS_EXISTS;
   Query_rewrite_state state;
   Query_rewrite rewrite;
-  const LEX_CSTRING text= {thd->query(), thd->query_length()};
-  if (!rewriter.may_rewrite(thd, &state) ||
-      !rewriter.rewrite(thd, state, text, 0, 0, thd->mem_root, &rewrite))
-    return false;
+  {
+    Query_rewriter rewriter;
+    const LEX_CSTRING text= {thd->query(), thd->query_length()};
+    const char *reason= NULL;
+    if (rewriter.may_rewrite(thd, &state) &&
+        rewriter.rewrite(thd, state, text, 0, 0, thd->mem_root, &rewrite))
+    {
+      /* Neither errors nor warnings of a statement that is not executed */
+      Diagnostics_area *da= thd->get_stmt_da();
+      Diagnostics_area parse_da(thd->query_id, false, true);
+      thd->set_stmt_da(&parse_da);
+      if (parse_again(thd, rewrite.sql.str, rewrite.sql.length))
+        reason= "it cannot be parsed";
+      else if (thd->lex->sql_command != SQLCOM_SELECT)
+        reason= "it is not a SELECT statement";
+      thd->set_stmt_da(da);
+      if (reason)
+      {
+        rewriter.rejected(thd, rewrite, reason);
+        if (parse_original(thd, more_results))
+          return 1;
+      }
+    }
+    else
+      reason= "";
+    if (reason)
+      rewrite.sql.str= NULL;
+  }
+  if (!rewrite.sql.str)
+    return mysql_execute_command(thd);
 
-  const bool more_results= thd->server_status & SERVER_MORE_RESULTS_EXISTS;
-  const char *reason= NULL;
-  {
-    /* Neither errors nor warnings of a statement that is not executed */
-    Diagnostics_area *da= thd->get_stmt_da();
-    Diagnostics_area parse_da(thd->query_id, false, true);
-    thd->set_stmt_da(&parse_da);
-    if (parse_again(thd, rewrite.sql.str, rewrite.sql.length))
-      reason= "it cannot be parsed";
-    else if (thd->lex->sql_command != SQLCOM_SELECT)
-      reason= "it is not a SELECT statement";
-    thd->set_stmt_da(da);
-  }
-  if (reason)
-  {
-    rewriter.rejected(thd, rewrite, reason);
-    if (parse_again(thd, text.str, text.length))
-      return true;
-    if (more_results)
-      thd->lex->safe_to_cache_query= 0;
-    return false;
-  }
   /* The query cache does not know the tables that are not read any more */
   thd->lex->safe_to_cache_query= 0;
-  rewriter.executed(thd, rewrite, state);
+  thd->lex->set_trg_event_type_for_tables();
   push_query_rewrite_note(thd, rewrite.sql);
-  return false;
+
+  const Query_rewrite_attempt attempt(thd);
+  const int error= mysql_execute_command(thd);
+  if (!attempt.is_missing(thd, thd->lex))
+  {
+    Query_rewriter().executed(thd, rewrite, state);
+    return error;
+  }
+
+  /* What dispatch_command() and mysql_parse() do after a statement */
+  thd->clear_error();
+  thd->get_stmt_da()->clear_warning_info(thd->query_id);
+  thd->Item_change_list::rollback_item_tree_changes();
+  thd->lex->restore_set_statement_var();
+  delete_explain_query(thd->lex);
+  delete thd->opt_ctx_recorder;
+  thd->opt_ctx_recorder= NULL;
+  delete thd->opt_ctx_replay;
+  thd->opt_ctx_replay= NULL;
+  Query_rewriter().missing(thd, rewrite, state);
+  return parse_original(thd, more_results) ? 1 : mysql_execute_command(thd);
+}
+
+
+uint Query_rewrite_attempt::packets(THD *thd)
+{
+#ifdef EMBEDDED_LIBRARY
+  return 0;
+#else
+  return thd->net.pkt_nr;
+#endif
+}
+
+
+bool Query_rewrite_attempt::is_missing(THD *thd, const LEX *lex) const
+{
+#ifdef EMBEDDED_LIBRARY
+  return false;                         // not known what the client has got
+#else
+  if (!thd->is_error() || thd->is_fatal_error || thd->killed ||
+      packets(thd) != m_packets)
+    return false;
+  const uint error= thd->get_stmt_da()->sql_errno();
+  /* A stored function or a file may have been written */
+  return (error == ER_NO_SUCH_TABLE || error == ER_BAD_FIELD_ERROR) &&
+         !lex->uses_stored_routines() && !lex->exchange;
+#endif
 }
 
 

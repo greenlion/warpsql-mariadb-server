@@ -223,6 +223,12 @@ bool Query_rewriter::rewrite(THD *thd, const Query_rewrite_state &state,
 }
 
 
+bool Query_rewriter::is_same_list(const Query_rewrite_state &state) const
+{
+  return m_locked && state.version == plugins_version;
+}
+
+
 bool Query_rewriter::is_valid(THD *thd, const Query_rewrite &rewrite) const
 {
   const st_mariadb_query_rewrite *plugin= descriptor(rewrite.plugin);
@@ -234,7 +240,7 @@ bool Query_rewriter::is_valid(THD *thd, const Query_rewrite &rewrite) const
 void Query_rewriter::executed(THD *thd, const Query_rewrite &rewrite,
                               const Query_rewrite_state &state) const
 {
-  if (!m_locked || state.version != plugins_version)
+  if (!is_same_list(state))
     return;
   const st_mariadb_query_rewrite *plugin= descriptor(rewrite.plugin);
   if (plugin->executed)
@@ -254,7 +260,7 @@ void Query_rewriter::rejected(THD *thd, const Query_rewrite &rewrite,
 void Query_rewriter::missing(THD *thd, const Query_rewrite &rewrite,
                              const Query_rewrite_state &state) const
 {
-  if (!m_locked || state.version != plugins_version)
+  if (!is_same_list(state))
     return;
   const st_mariadb_query_rewrite *plugin= descriptor(rewrite.plugin);
   if (plugin->rejected)
@@ -382,9 +388,13 @@ int query_rewrite_execute(THD *thd)
   thd->lex->set_trg_event_type_for_tables();
   push_query_rewrite_note(thd, rewrite.sql);
 
-  const Query_rewrite_attempt attempt(thd);
+  Query_rewrite_attempt attempt(thd);
+  attempt.rewrite= &rewrite;
+  attempt.state= &state;
+  thd->m_query_rewrite_attempt= &attempt;
   const int error= mysql_execute_command(thd);
-  if (!attempt.is_missing(thd, thd->lex))
+  thd->m_query_rewrite_attempt= nullptr;
+  if (!attempt.is_invalid() && !attempt.is_missing(thd, thd->lex))
   {
     Query_rewriter().executed(thd, rewrite, state);
     return error;
@@ -400,8 +410,20 @@ int query_rewrite_execute(THD *thd)
   thd->opt_ctx_recorder= NULL;
   delete thd->opt_ctx_replay;
   thd->opt_ctx_replay= NULL;
-  Query_rewriter().missing(thd, rewrite, state);
+  if (!attempt.is_invalid())
+    Query_rewriter().missing(thd, rewrite, state);
   return parse_original(thd, more_results) ? 1 : mysql_execute_command(thd);
+}
+
+
+bool Query_rewrite_attempt::check(THD *thd)
+{
+  Query_rewriter rewriter;
+  if (rewriter.is_same_list(*state) && rewriter.is_valid(thd, *rewrite))
+    return false;
+  m_invalid= true;
+  thd->get_stmt_da()->set_error_status(ER_NEED_REPREPARE);
+  return true;
 }
 
 

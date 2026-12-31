@@ -25,8 +25,8 @@
                                        every parameter of the replacement,
                                        the number of the original parameter;
                                        empty: the same parameters
-    query_rewrite_example_valid        OFF: do not use the replacement in a
-                                       prepared statement now
+    query_rewrite_example_valid        OFF: do not use the replacement now, found
+                                       when it is about to be executed
 */
 
 #include <my_global.h>

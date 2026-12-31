@@ -4683,6 +4683,10 @@ public:
   /* Optimizer Context we are replaying */
   Optimizer_context_replay *opt_ctx_replay= NULL;
 
+  /** Set while a rewritten statement opens its tables, see
+      query_rewrite_tables_are_open() */
+  class Query_rewrite_attempt *m_query_rewrite_attempt= nullptr;
+
   /* Previously captured context, available through I_S.OPTIMIZER_CONTEXT */
   Optimizer_context_capture *captured_opt_ctx= NULL;
 

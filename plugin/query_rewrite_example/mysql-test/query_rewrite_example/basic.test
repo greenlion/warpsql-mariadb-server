@@ -67,6 +67,13 @@ set query_rewrite_example_replacement= 'select b from t3';
 delimiter |;
 select b from t1 where a = 3; select b from t1 where a = 1|
 delimiter ;|
+--echo # Not valid any more when its tables are open
+set query_rewrite_example_replacement= 'select b from t2 where a = 3';
+set query_rewrite_example_valid= off;
+select b from t1 where a = 3;
+eval $status;
+set query_rewrite_example_valid= on;
+select b from t1 where a = 3;
 --echo # Any other error is an error
 set query_rewrite_example_replacement= 'select (select b from t2) as b from t1';
 --error ER_SUBQUERY_NO_1_ROW

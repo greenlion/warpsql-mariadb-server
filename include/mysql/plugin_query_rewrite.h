@@ -148,8 +148,10 @@ struct st_mariadb_query_rewrite
                  struct st_mysql_query_rewrite_result *result);
 
   /**
-    Optional. Can the new statement of a prepared statement be executed now.
-    Called before every execution.
+    Optional. Can the new statement be executed now. Called before every
+    execution of a prepared statement. For any other statement, called when the
+    tables of the new statement are open and locked, before they are read: they
+    may have changed since the call of rewrite().
 
     @param data        a copy of st_mysql_query_rewrite_result::data; aligned
                        for any type

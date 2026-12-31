@@ -762,6 +762,6 @@ struct st_mariadb_query_rewrite
                  struct st_mysql_query_rewrite_result *result);
   int (*is_valid)(THD* thd, const void *data, size_t data_length);
   void (*executed)(THD* thd);
-  void (*rejected)(THD* thd, const char *reason);
+  void (*rejected)(THD* thd, int missing, const char *reason);
 };
 }

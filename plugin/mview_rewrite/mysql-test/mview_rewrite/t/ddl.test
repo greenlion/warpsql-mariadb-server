@@ -1,0 +1,100 @@
+--source include/have_innodb.inc
+--source include/have_debug_sync.inc
+--source include/no_protocol.inc
+--echo #
+--echo # The view of a statement is dropped or made again after the statement
+--echo # was rewritten, and before it opens the view
+--echo #
+SET default_storage_engine=InnoDB;
+CREATE TABLE s (id INT PRIMARY KEY, region VARCHAR(10) NOT NULL,
+  amount DECIMAL(10,2) NOT NULL);
+INSERT INTO s VALUES (1, 'north', 10), (2, 'north', 5.5), (3, 'south', 7.25);
+CREATE MATERIALIZED VIEW v REFRESH MANUAL AS
+  SELECT region, COUNT(*) AS n, SUM(amount) AS total FROM s GROUP BY region;
+
+--connect (con1,localhost,root)
+SET mview_rewrite_use_manual_views = ON;
+PREPARE p FROM 'SELECT region, SUM(amount) FROM s GROUP BY region ORDER BY region';
+EXECUTE p;
+SHOW WARNINGS;
+--let $before = query_get_value(SHOW STATUS LIKE 'mview_rewrite_rewritten', Value, 1)
+SET debug_sync = 'before_open_table_get_mdl_lock SIGNAL at_open WAIT_FOR go';
+--send EXECUTE p
+
+--connection default
+SET debug_sync = 'now WAIT_FOR at_open';
+DROP MATERIALIZED VIEW v;
+CREATE MATERIALIZED VIEW v REFRESH MANUAL AS
+  SELECT region, SUM(amount) AS total, COUNT(*) AS n, MIN(id) AS first_id
+  FROM s GROUP BY region;
+--echo # not in the view: shows which statement was executed
+INSERT INTO s VALUES (4, 'south', 1000);
+SET debug_sync = 'now SIGNAL go';
+
+--connection con1
+--echo # Rewritten again, for the new view: one note
+--reap
+SHOW WARNINGS;
+--let $after = query_get_value(SHOW STATUS LIKE 'mview_rewrite_rewritten', Value, 1)
+--echo # Executed and counted once
+--disable_query_log
+eval SELECT $after - $before AS counted;
+--enable_query_log
+
+--echo # The view is dropped: the original statement, and no note
+EXECUTE p;
+--let $before = query_get_value(SHOW STATUS LIKE 'mview_rewrite_rewritten', Value, 1)
+SET debug_sync = 'before_open_table_get_mdl_lock SIGNAL at_open WAIT_FOR go';
+--send EXECUTE p
+--connection default
+SET debug_sync = 'now WAIT_FOR at_open';
+DROP MATERIALIZED VIEW v;
+SET debug_sync = 'now SIGNAL go';
+--connection con1
+--reap
+SHOW WARNINGS;
+EXECUTE p;
+
+--echo # The same for a statement that is not a prepared one
+--connection default
+CREATE MATERIALIZED VIEW v REFRESH MANUAL AS
+  SELECT region, COUNT(*) AS n, SUM(amount) AS total FROM s GROUP BY region;
+--echo # not in the view
+INSERT INTO s VALUES (5, 'south', 5000);
+--connection con1
+SET debug_sync = 'before_open_table_get_mdl_lock SIGNAL at_open WAIT_FOR go';
+--send SELECT region, SUM(amount) FROM s GROUP BY region ORDER BY region
+--connection default
+SET debug_sync = 'now WAIT_FOR at_open';
+DROP MATERIALIZED VIEW v;
+SET debug_sync = 'now SIGNAL go';
+--connection con1
+--reap
+SHOW WARNINGS;
+
+--echo # Its columns are other ones
+--connection default
+CREATE MATERIALIZED VIEW v REFRESH MANUAL AS
+  SELECT region, COUNT(*) AS n, SUM(amount) AS total FROM s GROUP BY region;
+INSERT INTO s VALUES (6, 'south', 6000);
+--connection con1
+SET debug_sync = 'before_open_table_get_mdl_lock SIGNAL at_open WAIT_FOR go';
+--send SELECT region, SUM(amount) FROM s GROUP BY region ORDER BY region
+--connection default
+SET debug_sync = 'now WAIT_FOR at_open';
+DROP MATERIALIZED VIEW v;
+CREATE MATERIALIZED VIEW v REFRESH MANUAL AS SELECT id FROM s;
+SET debug_sync = 'now SIGNAL go';
+--connection con1
+--reap
+SHOW WARNINGS;
+--let $after = query_get_value(SHOW STATUS LIKE 'mview_rewrite_rewritten', Value, 1)
+--echo # None of these is counted
+--disable_query_log
+eval SELECT $after - $before AS counted;
+--enable_query_log
+--disconnect con1
+--connection default
+SET debug_sync = 'RESET';
+DROP MATERIALIZED VIEW v;
+DROP TABLE s;

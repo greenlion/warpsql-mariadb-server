@@ -4939,18 +4939,22 @@ execute_rewrite(String *expanded_query, bool open_cursor,
   close_cursor();
   flags|= IS_IN_USE;
   thd->m_reprepare_observer= &reprepare_observer;
+  const Query_rewrite_attempt attempt(thd);
   *error= stmt->execute(expanded_query, open_cursor, result_arg, cursor_arg) ||
           thd->is_error();
   thd->m_reprepare_observer= NULL;
   flags&= ~(uint) IS_IN_USE;
   reset_stmt_params(stmt);
 
-  if (*error && reprepare_observer.is_invalidated() && !thd->is_fatal_error &&
-      !thd->killed)
+  const bool missing= attempt.is_missing(thd, stmt->lex);
+  if (missing || (*error && reprepare_observer.is_invalidated() &&
+                  !thd->is_fatal_error && !thd->killed))
   {
     /* A table has changed: nothing was sent yet. Prepare it again once. */
     thd->clear_error();
     thd->get_stmt_da()->clear_warning_info(thd->query_id);
+    if (missing)
+      Query_rewriter().missing(thd, m_rewrite.rewrite, m_rewrite.state);
     forget_rewrite();
     return !again && execute_rewrite(expanded_query, open_cursor, result_arg,
                                      cursor_arg, error, true);

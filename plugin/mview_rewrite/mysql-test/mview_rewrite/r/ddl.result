@@ -1,6 +1,6 @@
 #
-# The view of a prepared statement is made again after the statement on
-# it was found valid, and before it opens the view
+# The view of a statement is dropped or made again after the statement
+# was rewritten, and before it opens the view
 #
 SET default_storage_engine=InnoDB;
 CREATE TABLE s (id INT PRIMARY KEY, region VARCHAR(10) NOT NULL,
@@ -44,17 +44,72 @@ Note	4294	Executed the rewritten query: SELECT `v`.`mv$g0` AS `region`, `v`.`mv$
 # Executed and counted once
 counted
 1
-# The view is gone: the original statement, and no note
-connection default;
-DROP MATERIALIZED VIEW v;
-connection con1;
+# The view is dropped: the original statement, and no note
 EXECUTE p;
+region	SUM(amount)
+north	15.50
+south	7.25
+Warnings:
+Note	4294	Executed the rewritten query: SELECT `v`.`mv$g0` AS `region`, `v`.`mv$s1` AS `SUM(amount)` FROM `test`.`v` `v` ORDER BY `v`.`mv$g0`
+SET debug_sync = 'before_open_table_get_mdl_lock SIGNAL at_open WAIT_FOR go';
+EXECUTE p;
+connection default;
+SET debug_sync = 'now WAIT_FOR at_open';
+DROP MATERIALIZED VIEW v;
+SET debug_sync = 'now SIGNAL go';
+connection con1;
 region	SUM(amount)
 north	15.50
 south	1007.25
 SHOW WARNINGS;
 Level	Code	Message
+EXECUTE p;
+region	SUM(amount)
+north	15.50
+south	1007.25
+# The same for a statement that is not a prepared one
+connection default;
+CREATE MATERIALIZED VIEW v REFRESH MANUAL AS
+SELECT region, COUNT(*) AS n, SUM(amount) AS total FROM s GROUP BY region;
+# not in the view
+INSERT INTO s VALUES (5, 'south', 5000);
+connection con1;
+SET debug_sync = 'before_open_table_get_mdl_lock SIGNAL at_open WAIT_FOR go';
+SELECT region, SUM(amount) FROM s GROUP BY region ORDER BY region;
+connection default;
+SET debug_sync = 'now WAIT_FOR at_open';
+DROP MATERIALIZED VIEW v;
+SET debug_sync = 'now SIGNAL go';
+connection con1;
+region	SUM(amount)
+north	15.50
+south	6007.25
+SHOW WARNINGS;
+Level	Code	Message
+# Its columns are other ones
+connection default;
+CREATE MATERIALIZED VIEW v REFRESH MANUAL AS
+SELECT region, COUNT(*) AS n, SUM(amount) AS total FROM s GROUP BY region;
+INSERT INTO s VALUES (6, 'south', 6000);
+connection con1;
+SET debug_sync = 'before_open_table_get_mdl_lock SIGNAL at_open WAIT_FOR go';
+SELECT region, SUM(amount) FROM s GROUP BY region ORDER BY region;
+connection default;
+SET debug_sync = 'now WAIT_FOR at_open';
+DROP MATERIALIZED VIEW v;
+CREATE MATERIALIZED VIEW v REFRESH MANUAL AS SELECT id FROM s;
+SET debug_sync = 'now SIGNAL go';
+connection con1;
+region	SUM(amount)
+north	15.50
+south	12007.25
+SHOW WARNINGS;
+Level	Code	Message
+# None of these is counted
+counted
+0
 disconnect con1;
 connection default;
 SET debug_sync = 'RESET';
+DROP MATERIALIZED VIEW v;
 DROP TABLE s;

@@ -749,11 +749,12 @@ static void executed(MYSQL_THD)
 }
 
 
-static void rejected(MYSQL_THD thd, const char *reason)
+static void rejected(MYSQL_THD thd, int missing, const char *reason)
 {
-  if (direct_rewrite)
+  /* A view may be dropped at any time. Prepared statements may also have other
+     columns. Anything else is an error of the plugin. */
+  if (direct_rewrite && !missing)
   {
-    /* Only the columns or a changed table can be in the way of others */
     sql_print_error("MVIEW_REWRITE: the statement on the materialized views "
                     "is not used, %s: %s", reason, direct_rewrite);
     direct_rewrite= nullptr;

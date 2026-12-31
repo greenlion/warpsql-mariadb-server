@@ -96,6 +96,27 @@ public:
                 const Query_rewrite_state &state) const;
   void rejected(THD *thd, const Query_rewrite &rewrite,
                 const char *reason) const;
+  /** A table or a column did not exist when the statement was executed */
+  void missing(THD *thd, const Query_rewrite &rewrite,
+               const Query_rewrite_state &state) const;
+};
+
+
+/**
+  Made before the execution of a rewritten statement: tells whether it failed
+  in a way that allows to execute the original one.
+*/
+class Query_rewrite_attempt
+{
+  uint m_packets;
+  static uint packets(THD *thd);
+public:
+  Query_rewrite_attempt(THD *thd) :m_packets(packets(thd)) {}
+  /**
+    A table or a column does not exist, and the statement had no effect.
+    @param lex  of the rewritten statement
+  */
+  bool is_missing(THD *thd, const LEX *lex) const;
 };
 
 void query_rewrite_init();
@@ -103,10 +124,10 @@ void query_rewrite_destroy();
 
 /**
   Offer the statement in thd->lex, a SELECT that is parsed and not resolved, to
-  the plugins. Then thd->lex is the statement to execute.
-  @retval true  error (reported)
+  the plugins, and execute the one that they return or the original one.
+  @returns as mysql_execute_command()
 */
-bool query_rewrite_statement(THD *thd);
+int query_rewrite_execute(THD *thd);
 
 /** Note the statement that is executed */
 void push_query_rewrite_note(THD *thd, const LEX_CSTRING &sql);

@@ -45,8 +45,10 @@
    client. Logs, PROCESSLIST and the binary log show the original statement,
    and SHOW WARNINGS has a note with the one that was executed.
 
-   A plugin cannot make a statement fail. If the new statement cannot be used,
-   then the original one is executed.
+   If the new statement cannot be used, then the original one is executed: if
+   it cannot be parsed, or if a table or a column of it does not exist, also
+   when that is found while it is executed and nothing was sent yet. Any other
+   error of the new statement is an error of the statement of the client.
 
    Functions that are optional can be NULL. All of them are called by the
    thread of the client, and by many threads at the same time. UNINSTALL waits
@@ -155,14 +157,16 @@ struct st_mariadb_query_rewrite
   */
   int (*is_valid)(MYSQL_THD thd, const void *data, size_t data_length);
 
-  /** Optional. A rewritten statement is executed, or was executed. */
+  /** Optional. A rewritten statement was executed. */
   void (*executed)(MYSQL_THD thd);
 
   /**
     Optional. The server does not use the statement that rewrite() returned.
+    @param missing     1: a table or a column of the statement does not exist,
+                       which may be another one than when it was rewritten
     @param reason      why, in English
   */
-  void (*rejected)(MYSQL_THD thd, const char *reason);
+  void (*rejected)(MYSQL_THD thd, int missing, const char *reason);
 };
 
 #ifdef __cplusplus

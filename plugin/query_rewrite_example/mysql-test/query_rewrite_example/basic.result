@@ -77,10 +77,46 @@ three
 select count(*) from t1;
 count(*)
 3
-# An error of the new statement is an error
+# A table or a column of the new statement does not exist
 set query_rewrite_example_replacement= 'select b from t3';
 select b from t1 where a = 3;
-ERROR 42S02: Table 'test.t3' doesn't exist
+b
+three
+show status where variable_name like 'query_rewrite_example%' and variable_name not like '%asked';
+Variable_name	Value
+Query_rewrite_example_executed	5
+Query_rewrite_example_reason	a table or a column of it does not exist
+Query_rewrite_example_rejected	4
+set query_rewrite_example_replacement= 'select x from t2';
+select b from t1 where a = 3;
+b
+three
+show status where variable_name like 'query_rewrite_example%' and variable_name not like '%asked';
+Variable_name	Value
+Query_rewrite_example_executed	5
+Query_rewrite_example_reason	a table or a column of it does not exist
+Query_rewrite_example_rejected	5
+set query_rewrite_example_replacement= 'set statement sql_mode="ansi" for select b from t3';
+select b, @@sql_mode = 'ansi' as is_ansi from t1 where a = 3;
+b	is_ansi
+three	0
+select b from t1 where a = 3;
+b
+three
+select @@sql_mode = 'ansi' as is_ansi;
+is_ansi
+0
+# The first one of several
+set query_rewrite_example_replacement= 'select b from t3';
+select b from t1 where a = 3; select b from t1 where a = 1|
+b
+three
+b
+one
+# Any other error is an error
+set query_rewrite_example_replacement= 'select (select b from t2) as b from t1';
+select b from t1 where a = 3;
+ERROR 21000: Subquery returns more than 1 row
 # Other statements are not offered
 set query_rewrite_example_query= 'delete from t2 where a = 1';
 set query_rewrite_example_replacement= 'select 1';
@@ -176,9 +212,41 @@ show status where variable_name like 'query_rewrite_example%' and variable_name 
 Variable_name	Value
 Query_rewrite_example_executed	13
 Query_rewrite_example_reason	the columns of its result have other names or types
-Query_rewrite_example_rejected	4
+Query_rewrite_example_rejected	8
 alter table t2 modify b varchar(10);
 insert into t2 values (1, 1, 'ONE'), (2, 2, 'TWO'), (3, 3, 'THREE');
+# The table of the new statement is gone
+prepare s1 from 'select a, b from t1 where a > ? and b <> ? order by a';
+set query_rewrite_example_params= '';
+set query_rewrite_example_query= 'select a, b from t1 where a > ? and b <> ? order by a';
+set query_rewrite_example_replacement= 'select a, b from t2 where a > ? and b <> ? order by a';
+execute s1 using @a, @c;
+a	b
+2	TWO
+3	THREE
+Warnings:
+Note	4294	Executed the rewritten query: select a, b from t2 where a > ? and b <> ? order by a
+show status where variable_name like 'query_rewrite_example%' and variable_name not like '%asked';
+Variable_name	Value
+Query_rewrite_example_executed	14
+Query_rewrite_example_reason	the columns of its result have other names or types
+Query_rewrite_example_rejected	8
+rename table t2 to t4;
+execute s1 using @a, @c;
+a	b
+2	two
+3	three
+show status where variable_name like 'query_rewrite_example%' and variable_name not like '%asked';
+Variable_name	Value
+Query_rewrite_example_executed	14
+Query_rewrite_example_reason	it cannot be prepared
+Query_rewrite_example_rejected	10
+rename table t4 to t2;
+# (offered again when the state of the session changes)
+execute s1 using @a, @c;
+a	b
+2	two
+3	three
 # Statements that cannot be used
 prepare s1 from 'select a, b from t1 where a > ? and b <> ? order by a';
 set query_rewrite_example_params= '15';
@@ -188,9 +256,9 @@ a	b
 3	three
 show status where variable_name like 'query_rewrite_example%' and variable_name not like '%asked';
 Variable_name	Value
-Query_rewrite_example_executed	13
+Query_rewrite_example_executed	14
 Query_rewrite_example_reason	it has a parameter that does not exist
-Query_rewrite_example_rejected	5
+Query_rewrite_example_rejected	11
 set query_rewrite_example_params= '1';
 execute s1 using @a, @c;
 a	b
@@ -198,9 +266,9 @@ a	b
 3	three
 show status where variable_name like 'query_rewrite_example%' and variable_name not like '%asked';
 Variable_name	Value
-Query_rewrite_example_executed	13
+Query_rewrite_example_executed	14
 Query_rewrite_example_reason	it has another number of parameters
-Query_rewrite_example_rejected	6
+Query_rewrite_example_rejected	12
 set query_rewrite_example_params= '';
 set query_rewrite_example_replacement= 'delete from t1 where a > ? and b <> ?';
 execute s1 using @a, @c;
@@ -209,9 +277,9 @@ a	b
 3	three
 show status where variable_name like 'query_rewrite_example%' and variable_name not like '%asked';
 Variable_name	Value
-Query_rewrite_example_executed	13
+Query_rewrite_example_executed	14
 Query_rewrite_example_reason	it is not a SELECT statement
-Query_rewrite_example_rejected	7
+Query_rewrite_example_rejected	13
 set query_rewrite_example_replacement= 'select a, b as x from t2 where a > ? and b <> ?';
 execute s1 using @a, @c;
 a	b
@@ -219,9 +287,9 @@ a	b
 3	three
 show status where variable_name like 'query_rewrite_example%' and variable_name not like '%asked';
 Variable_name	Value
-Query_rewrite_example_executed	13
+Query_rewrite_example_executed	14
 Query_rewrite_example_reason	the columns of its result have other names or types
-Query_rewrite_example_rejected	8
+Query_rewrite_example_rejected	14
 set query_rewrite_example_replacement= 'select frm';
 execute s1 using @a, @c;
 a	b
@@ -229,9 +297,9 @@ a	b
 3	three
 show status where variable_name like 'query_rewrite_example%' and variable_name not like '%asked';
 Variable_name	Value
-Query_rewrite_example_executed	13
+Query_rewrite_example_executed	14
 Query_rewrite_example_reason	it cannot be prepared
-Query_rewrite_example_rejected	9
+Query_rewrite_example_rejected	15
 # A prepared statement with a rewrite when the plugin is unloaded
 set query_rewrite_example_replacement= 'select a, b from t2 where a > ? and b <> ? order by a';
 execute s1 using @a, @c;

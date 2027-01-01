@@ -185,16 +185,11 @@ If the binary log or the plugin is not ready, `CREATE` still succeeds, with a
 warning that gives the reason. The view is then not maintained until the
 problem is solved; the plugin refreshes it when it starts to follow it.
 
-A primary key on every base table is recommended but not required. Without one,
-the plugin uses a `UNIQUE` key of `NOT NULL` columns, or else, in a view without
-aggregation, all columns that can be compared exactly.
+Every table that a materialized view reads must have a `PRIMARY KEY`, also with
+`REFRESH MANUAL`. A `UNIQUE` key is not enough.
 
-`REFRESH SYNCHRONOUS` is refused for a view without aggregation if the rows of a
-base table cannot be identified. Use `REFRESH MANUAL` for these views:
-
-* a table without a primary key or such a `UNIQUE` key has only `FLOAT`, `BLOB`
-  and `TEXT` columns;
-* the key of a table contains a `FLOAT` column.
+`REFRESH SYNCHRONOUS` is refused for a view without aggregation if the primary
+key of a table contains a `FLOAT` column. Use `REFRESH MANUAL` for these views.
 
 **How the changes are applied:**
 

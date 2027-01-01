@@ -1,0 +1,11 @@
+--echo #
+--echo # The PRIMARY KEY of the tables of common table expressions with GROUP BY,
+--echo # in Aria
+--echo #
+--source include/have_innodb.inc
+--source include/have_log_bin.inc
+--source include/have_binlog_format_row.inc
+call mtr.add_suppression("MVIEW_REFRESH");
+--let $view_engine= Aria
+--let $base_engine= InnoDB
+--source ../include/group_key.inc

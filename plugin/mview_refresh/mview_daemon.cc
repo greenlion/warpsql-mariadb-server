@@ -684,12 +684,11 @@ struct Tracked_table
 struct Key_sets
 {
   typedef std::unordered_set<std::string> Keys;
-  Keys old_keys, new_keys, old_null_keys, new_null_keys;
+  Keys old_keys, new_keys;
   std::string problem;
   bool empty() const
   {
-    return old_keys.empty() && new_keys.empty() && old_null_keys.empty() &&
-           new_null_keys.empty();
+    return old_keys.empty() && new_keys.empty();
   }
 };
 
@@ -978,8 +977,6 @@ private:
   bool insert_keys(const std::string &head, const std::string &tail,
                    const Key_sets::Keys &keys, bool as_values, bool single,
                    Sql_error *error);
-  bool insert_null_keys(const std::string &head, const std::string &lhs,
-                        const Key_sets::Keys &keys, Sql_error *error);
   bool insert_hidden_keys(const View &view, size_t instance,
                           const std::string &changed_rows,
                           const std::string &insert_k, Sql_error *error);
@@ -3229,7 +3226,7 @@ void Daemon::make_key_sets(const View &view, std::vector<Key_sets> *keys) const
           sets.problem= cell.literal;
         else if (cell.state == Cell_state::ABSENT)
           sets.problem= "a row key column is not in the row image";
-        else if (!cell.exact || (is_null && !table.key_nullable))
+        else if (!cell.exact || (is_null && !table.added))
           sets.problem= "a row key has no exact literal";
         if (!sets.problem.empty())
           return true;
@@ -3267,10 +3264,11 @@ void Daemon::make_key_sets(const View &view, std::vector<Key_sets> *keys) const
       if ((row.has_old() && make_key(row.before, &old_key, &old_null)) ||
           (row.has_new() && make_key(row.after, &new_key, &new_null)))
         break;
-      if (row.has_old())
-        (old_null ? sets.old_null_keys : sets.old_keys).insert(old_key);
-      if (row.has_new())
-        (new_null ? sets.new_null_keys : sets.new_keys).insert(new_key);
+      /* No row refers to a row of an added table whose key has a NULL */
+      if (row.has_old() && !old_null)
+        sets.old_keys.insert(old_key);
+      if (row.has_new() && !new_null)
+        sets.new_keys.insert(new_key);
     }
   }
 }
@@ -3292,10 +3290,9 @@ bool Daemon::create_root_table(const View &view, const std::string &name,
           qualified(root.db, root.table) + " LIMIT 0";
   /*
     The key only removes duplicates: without it (a column is too long) it
-    works as well. It must be a UNIQUE key if a column may be NULL.
+    works as well.
   */
-  if (exec("CREATE TEMPORARY TABLE " + name + " (" +
-           (root.key_nullable ? "UNIQUE" : "PRIMARY") + " KEY (" + columns +
+  if (exec("CREATE TEMPORARY TABLE " + name + " (PRIMARY KEY (" + columns +
            "))" + select, error) &&
       (is_transient(error->code) ||
        exec("CREATE TEMPORARY TABLE " + name + select, error)))
@@ -3348,27 +3345,6 @@ bool Daemon::insert_keys(const std::string &head, const std::string &tail,
 }
 
 
-/** Execute head + "lhs <=> key OR ..." + ")" for keys with a NULL */
-bool Daemon::insert_null_keys(const std::string &head, const std::string &lhs,
-                              const Key_sets::Keys &keys, Sql_error *error)
-{
-  std::string sql;
-  size_t pending= 0;
-  for (const std::string &key : keys)
-  {
-    sql+= (pending ? " OR " : head) + lhs + " <=> " + key;
-    if (++pending == sv_in_list_chunk_size)
-    {
-      if (exec(sql + ")", error))
-        return true;
-      sql.clear();
-      pending= 0;
-    }
-  }
-  return pending && exec(sql + ")", error);
-}
-
-
 /**
   The root keys that the changed rows of a hidden view lead to: the rows of
   the view that were made from its old rows, and the root rows that its new
@@ -3391,7 +3367,7 @@ bool Daemon::insert_hidden_keys(const View &view, size_t instance,
   {
     const std::string key= (k ? " AND `mvh`." : "`mvh`.") +
                            quote(table.pk_columns[k]) +
-                           (table.key_nullable ? " <=> " : " = ");
+                           " = ";
     old_match+= key + "`mvd`." + quote(table.key_columns[k]);
     new_match+= key + quote(table.alias) + "." + quote(table.pk_columns[k]);
   }
@@ -3576,9 +3552,7 @@ bool Daemon::apply_join_once(View *view, const std::vector<Key_sets> &keys,
       continue;
     if (t == def.root)
     {
-      for (const Key_sets::Keys *set : {&sets.old_keys, &sets.new_keys,
-                                        &sets.old_null_keys,
-                                        &sets.new_null_keys})
+      for (const Key_sets::Keys *set : {&sets.old_keys, &sets.new_keys})
         if (insert_keys(insert_k + "VALUES ", "", *set, true, single, error))
           return true;
       continue;
@@ -3604,10 +3578,8 @@ bool Daemon::apply_join_once(View *view, const std::vector<Key_sets> &keys,
                                 def.from_sql + " WHERE ";
     if (insert_keys(old_head + view_t + " IN (", ")", sets.old_keys, false,
                     single, error) ||
-        insert_null_keys(old_head + "(", view_t, sets.old_null_keys, error) ||
         insert_keys(new_head + base_t + " IN (", ")", sets.new_keys, false,
-                    single, error) ||
-        insert_null_keys(new_head + "(", base_t, sets.new_null_keys, error))
+                    single, error))
       return true;
   }
 
@@ -3684,21 +3656,19 @@ bool Daemon::apply_join_once(View *view, const std::vector<Key_sets> &keys,
     more= count != before;
   }
 
-  std::string on, match;
+  std::string on;
   for (size_t k= 0; k < root.pk_columns.size(); k++)
   {
     on+= (k ? " AND `mvd`." : "`mvd`.") + quote(root.key_columns[k]) +
-         (root.key_nullable ? " <=> " : " = ") + "`mvk`." + view->key_cols[k];
-    match+= (k ? " AND " : "") + quote(root.alias) + "." +
-            quote(root.pk_columns[k]) + " <=> `mvk`." + view->key_cols[k];
+         " = `mvk`." + view->key_cols[k];
   }
   if (!view->transactional)
     torn= true;
   const std::string changed_from= " FROM " + view->name + " AS `mvd` JOIN " +
                                   view->key_table + " AS `mvk` ON " + on;
   /*
-    A key can be in the table more than once: UNIQUE allows that if a column
-    is NULL, and there may be no key. A changed row counts once.
+    A key can be in the table more than once if that has no index. A changed
+    row counts once.
   */
   const std::string captured_from= " FROM " + view->name + " AS `mvd` JOIN "
                                    "(SELECT DISTINCT * FROM " +
@@ -3711,12 +3681,8 @@ bool Daemon::apply_join_once(View *view, const std::vector<Key_sets> &keys,
                    ") " + def.detail_select + " " + def.from_sql + " WHERE ";
   if (!def.where_sql.empty())
     sql+= "(" + def.where_sql + ") AND ";
-  if (root.key_nullable)
-    sql+= "EXISTS (SELECT 1 FROM " + view->key_table + " AS `mvk` WHERE " +
-          match + ")";
-  else
-    sql+= (root.pk_columns.size() == 1 ? root_pk : "(" + root_pk + ")") +
-          " IN (SELECT " + k_cols + " FROM " + view->key_table + ")";
+  sql+= (root.pk_columns.size() == 1 ? root_pk : "(" + root_pk + ")") +
+        " IN (SELECT " + k_cols + " FROM " + view->key_table + ")";
   return exec(sql, error) ||
          capture_rows(view, "`mvd`.", captured_from, "1", error);
 }

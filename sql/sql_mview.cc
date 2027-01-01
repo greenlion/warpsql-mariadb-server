@@ -244,7 +244,6 @@ std::string serialize(const Mview_def &def)
     put(&rec, 'd', table.db);
     put(&rec, 't', table.table);
     put(&rec, 'a', table.alias);
-    put_num(&rec, 'k', (int) table.key_kind);
     put_num(&rec, 'n', table.null_supplying);
     put_num(&rec, 'h', table.hidden);
     if (table.null_extension_read)
@@ -350,7 +349,6 @@ bool deserialize_table(const std::string &record, Mview_table *table)
     case 'd': table->db= r.value; break;
     case 't': table->table= r.value; break;
     case 'a': table->alias= r.value; break;
-    case 'k': table->key_kind= (Mview_key_kind) r.num(); break;
     case 'n': table->null_supplying= r.num(); break;
     case 'h': table->hidden= r.num(); break;
     case 'x': table->null_extension_read= r.num(); break;
@@ -961,6 +959,14 @@ bool check_parsed_query(SELECT_LEX_UNIT *unit)
   return false;
 }
 
+/** The server also calls a UNIQUE key of NOT NULL columns primary_key */
+bool has_primary_key(const TABLE *table)
+{
+  const uint primary= table->s->primary_key;
+  return primary < table->s->keys &&
+         table->key_info[primary].name.streq(primary_key_name);
+}
+
 /**
   The tables as they were opened: only permanent user base tables, and the
   tables of the hidden views that were put into the definition
@@ -984,6 +990,8 @@ bool check_opened_tables(LEX *lex, const std::deque<Mview_def> &hidden_views)
       return unsupported_table(tl, "it is system versioned");
     if (share->table_category != TABLE_CATEGORY_USER)
       return unsupported_table(tl, "it is a system table");
+    if (!has_primary_key(tl->table))
+      return unsupported_table(tl, "it has no PRIMARY KEY");
   }
   return false;
 }
@@ -1137,88 +1145,23 @@ bool check_resolved_query(SELECT_LEX *sl, Mview_analysis *analysis)
 /* ------------------------------------------------------------------ */
 
 /**
-  Can the column be part of a row key made of columns: the maintenance
-  compares the values that it decodes from row images to it exactly.
+  The row key of a table instance of the definition: its PRIMARY KEY. None if
+  it has a FLOAT, for an aggregate view: that only notes the keys of rows of
+  its root, as text.
 */
-bool row_key_column(const Field *field)
+Field_vector row_key(const TABLE *table, bool aggregate)
 {
-  if (field->invisible > INVISIBLE_USER || field->vcol_info ||
-      (field->flags & BLOB_FLAG))
-    return false;
-  switch (field->real_type()) {
-  case MYSQL_TYPE_FLOAT:                        // no exact literal
-  case MYSQL_TYPE_GEOMETRY:
-  case MYSQL_TYPE_NULL:
-    return false;
-  default:
-    return true;
-  }
-}
-
-/**
-  The row key of a base table instance (see Mview_key_kind): the PRIMARY KEY;
-  else a UNIQUE key of NOT NULL columns; else, for a join view, every column
-  that row_key_column() accepts; else none.
-*/
-Mview_key_kind choose_row_key(const TABLE *table, bool aggregate,
-                              Field_vector *fields)
-{
-  const TABLE_SHARE *share= table->s;
-  const uint primary= share->primary_key;
-
-  for (uint pass= 0; pass <= share->keys; pass++)
+  Field_vector fields;
+  const KEY *key= table->key_info + table->s->primary_key;
+  for (uint part= 0; part < key->user_defined_key_parts; part++)
   {
-    /* The primary key first, then the others */
-    const uint nr= pass ? pass - 1 : primary;
-    if (nr >= share->keys || (pass && nr == primary))
-      continue;
-    const KEY *key= table->key_info + nr;
-    bool usable= (key->flags & HA_NOSAME) && !(key->flags & HA_NULL_PART_KEY) &&
-                 key->algorithm != HA_KEY_ALG_LONG_HASH &&
-                 !key->without_overlaps;
-    fields->clear();
-    for (uint part= 0; usable && part < key->user_defined_key_parts; part++)
-    {
-      /* The column: the field of a key part on a prefix is another one */
-      const Field *field= table->field[key->key_part[part].fieldnr - 1];
-      /* An aggregate view only notes the keys of rows of its root, as text */
-      usable= field->invisible <= INVISIBLE_USER &&
-              !(aggregate && field->real_type() == MYSQL_TYPE_FLOAT);
-      fields->push_back(field);
-    }
-    if (usable && !fields->empty())
-      return pass ? Mview_key_kind::UNIQUE : Mview_key_kind::PRIMARY;
+    /* The column: the field of a key part on a prefix is another one */
+    const Field *field= table->field[key->key_part[part].fieldnr - 1];
+    if (aggregate && field->real_type() == MYSQL_TYPE_FLOAT)
+      return Field_vector();
+    fields.push_back(field);
   }
-  fields->clear();
-  if (aggregate)
-    return Mview_key_kind::NONE;
-  for (Field **ptr= table->field; *ptr; ptr++)
-  {
-    if (row_key_column(*ptr))
-      fields->push_back(*ptr);
-  }
-  return Mview_key_kind::COLUMNS;
-}
-
-/**
-  The row key of a table instance of the definition. An aggregate view has
-  one row per group: the group columns are the key of a hidden view.
-*/
-Mview_key_kind instance_row_key(const TABLE_LIST *tl, const Mview_def *hidden,
-                                bool aggregate, Field_vector *fields)
-{
-  if (!aggregate && hidden && hidden->is_aggregate &&
-      !hidden->view_group_columns.empty())
-  {
-    fields->clear();
-    for (const std::string &name : hidden->view_group_columns)
-      for (Field **ptr= tl->table->field; *ptr; ptr++)
-        if (name == (*ptr)->field_name.str && row_key_column(*ptr))
-          fields->push_back(*ptr);
-    if (fields->size() == hidden->view_group_columns.size())
-      return Mview_key_kind::COLUMNS;
-  }
-  return choose_row_key(tl->table, aggregate, fields);
+  return fields;
 }
 
 /**
@@ -1280,7 +1223,8 @@ std::string stored_type(const Field *field)
 }
 
 /**
-  Every column is nullable: a column of an outer joined table is NULL in a
+  Every column is nullable, except those of the PRIMARY KEY of a hidden view
+  (group_primary_key()): a column of an outer joined table is NULL in a
   NULL-extended row, and nothing is gained from NOT NULL in a table nobody
   inserts into.
 */
@@ -1305,6 +1249,48 @@ bool indexable(const Field_vector &fields)
   }
   return length <= 3000;
 }
+
+/**
+  Is the expression a NOT NULL column that is never NULL-extended
+  @param tables  the instances of the view
+*/
+bool never_null(Item *item, const std::vector<Mview_table> &tables)
+{
+  item= item->real_item();
+  if (item->type() != Item::FIELD_ITEM)
+    return false;
+  const Field *field= ((Item_field*) item)->field;
+  if (!field || field->real_maybe_null())
+    return false;
+  for (const Mview_table &mt : tables)
+  {
+    if (table_alias_charset->streq(to_lex(mt.alias),
+                                   field->table->alias.to_lex_cstring()))
+      return !mt.null_supplying;
+  }
+  return false;
+}
+
+/** The value of a group column as text without a comma that no other value
+    has */
+std::string digest_part(const Field *field, const std::string &column)
+{
+  switch (field->real_type()) {
+  case MYSQL_TYPE_FLOAT:                // a FLOAT is printed with too few digits
+    return "cast(" + column + " + 0e0 as char)";
+  case MYSQL_TYPE_BIT:
+    return "cast(" + column + " + 0 as char)";
+  case MYSQL_TYPE_TIMESTAMP:
+  case MYSQL_TYPE_TIMESTAMP2:           // not in the time zone of the session
+    return "cast(unix_timestamp(" + column + ") as char)";
+  default:
+    break;
+  }
+  if (field->result_type() == STRING_RESULT && field->cmp_type() != TIME_RESULT)
+    return "hex(" + column + ")";
+  return "cast(" + column + " as char)";
+}
+
 
 /** Makes the fields that CREATE TABLE ... SELECT would make */
 /**
@@ -1514,23 +1500,18 @@ std::string print_from(THD *thd, SELECT_LEX *sl, enum_query_type type)
 }
 
 /**
-  The rows of a table of a join view are found by their row key: without one
-  that can be compared, every change would refresh the view.
+  The rows of a table of a join view are found by their row key, and a FLOAT has
+  no exact literal
 */
 void check_row_key(const TABLE_LIST *tl, const Field_vector &key,
                    Mview_def *def)
 {
-  std::string what;
-  if (key.empty())
-    what= "has no PRIMARY KEY and no column that can identify its rows";
   for (const Field *field : key)
     if (field->real_type() == MYSQL_TYPE_FLOAT)
-      what= "has the FLOAT column " + to_std(field->field_name) +
-            " in its key";
-  if (!what.empty())
-    def->manual_only= "REFRESH SYNCHRONOUS of a view without aggregation of "
-                      "the table " + to_std(tl->table_name) + ", which " +
-                      what + " (use REFRESH MANUAL)";
+      def->manual_only= "REFRESH SYNCHRONOUS of a view without aggregation of "
+                        "the table " + to_std(tl->table_name) + ", which has "
+                        "the FLOAT column " + to_std(field->field_name) +
+                        " in its PRIMARY KEY (use REFRESH MANUAL)";
 }
 
 /** The conditions that a condition is the AND of */
@@ -1800,7 +1781,7 @@ bool build_tables(THD *thd, SELECT_LEX *sl, const Mview_analysis &analysis,
       def->root= (unsigned) def->tables.size();
       root_found= true;
     }
-    Field_vector key;
+    const Field_vector key= row_key(tl->table, analysis.is_aggregate);
     const Mview_def *hidden= find_hidden_view(hidden_views, tl);
     if (hidden)
     {
@@ -1812,7 +1793,6 @@ bool build_tables(THD *thd, SELECT_LEX *sl, const Mview_analysis &analysis,
         mt.copy_of_table= hidden->tables[0].table;
       }
     }
-    mt.key_kind= instance_row_key(tl, hidden, analysis.is_aggregate, &key);
     if (!analysis.is_aggregate)
       check_row_key(tl, key, def);
     referenced.emplace_back(tl->table->s->fields, false);
@@ -1934,9 +1914,7 @@ bool build_join_view(THD *thd, SELECT_LEX *sl,
   {
     Mview_table &mt= def->tables[instance];
     const std::string number= std::to_string(instance);
-    Field_vector key;
-    const TABLE_LIST *tl= li++;
-    instance_row_key(tl, find_hidden_view(hidden_views, tl), false, &key);
+    const Field_vector key= row_key((li++)->table, false);
     for (size_t part= 0; part < key.size(); part++)
     {
       const Field *field= key[part];
@@ -1964,8 +1942,7 @@ bool build_join_view(THD *thd, SELECT_LEX *sl,
       mt.key_columns.push_back(key_column);
     }
     /* The first columns of a wide key narrow the rows down just as well */
-    Field_vector indexed(key.begin(),
-                         key.begin() + std::min<size_t>(key.size(), 16));
+    Field_vector indexed(key);
     while (!indexed.empty() && !indexable(indexed))
       indexed.pop_back();
     if (!indexed.empty())
@@ -2537,10 +2514,7 @@ void link_parents(SELECT_LEX *sl, const std::deque<Mview_def> &hidden_views,
       before= child_of[before];
     if (before != SIZE_MAX)
     {
-      const Mview_key_kind kind= def->tables[before].key_kind;
       const bool can_repeat= before == def->root &&
-                             (kind == Mview_key_kind::PRIMARY ||
-                              kind == Mview_key_kind::UNIQUE) &&
                              def->tables[before].pk_columns.size() ==
                              def->tables[t].pk_columns.size() &&
                              has_columns(def->tables[t].pk_columns,
@@ -2618,7 +2592,6 @@ void link_parents(SELECT_LEX *sl, const std::deque<Mview_def> &hidden_views,
         mt.copy_of_table= cascade.parent.second;
       }
       mt.alias= MVIEW_INTERNAL_PREFIX "parent" + number;
-      mt.key_kind= Mview_key_kind::UNIQUE;
       mt.null_supplying= true;
       mt.added= true;
       mt.depends= def->tables[t].depends;
@@ -2919,6 +2892,82 @@ private:
   }
 };
 
+/**
+  A value of the type of a field: an INVISIBLE column that is NOT NULL must have
+  a default. Nothing uses it. Empty for other types.
+*/
+std::string some_value(const Field *field)
+{
+  switch (field->real_type()) {
+  case MYSQL_TYPE_ENUM:
+  case MYSQL_TYPE_SET:
+    return "";
+  case MYSQL_TYPE_TIME:
+  case MYSQL_TYPE_TIME2:
+    return "'00:00:00'";
+  default:
+    break;
+  }
+  switch (field->cmp_type()) {
+  case INT_RESULT:
+  case DECIMAL_RESULT:
+    return "0";
+  case TIME_RESULT:
+    return "'2000-01-01'";
+  case STRING_RESULT:
+    return field->type_handler() == &type_handler_varchar ||
+           field->type_handler() == &type_handler_string ? "''" : "";
+  default:
+    return "";
+  }
+}
+
+/**
+  The PRIMARY KEY of the table of a hidden view with one row per group: a view
+  that reads the table finds its rows by it. It is the group columns if they are
+  NOT NULL and can be indexed, else an INVISIBLE column with a digest of their
+  values. The statements that fill and maintain the view do not name that
+  column, they only insert and delete rows.
+
+  @param first  the definition of the first group column
+  @retval true  the group columns are the key
+*/
+bool group_primary_key(const Field_vector &fields, bool not_null, size_t first,
+                       const Mview_def &def, Mview_build *build)
+{
+  size_t length= 0;
+  for (const Field *field : fields)
+  {
+    length+= field->pack_length() + 3;
+    if (field->result_type() == REAL_RESULT || some_value(field).empty())
+      not_null= false;
+  }
+  /* Every engine has keys of this length */
+  if (not_null && length <= 750 && indexable(fields))
+  {
+    std::string columns;
+    for (size_t i= 0; i < fields.size(); i++)
+    {
+      columns+= (i ? ", " : "") + quote(def.view_group_columns[i]);
+      std::string &definition= build->column_definitions[first + i];
+      definition.replace(definition.rfind(" NULL"), 5, " NOT NULL DEFAULT " +
+                         some_value(fields[i]));
+    }
+    build->index_definitions.push_back("PRIMARY KEY (" + columns + ")");
+    return true;
+  }
+  std::string values;
+  for (size_t i= 0; i < fields.size(); i++)
+    values+= ", ifnull(" +
+             digest_part(fields[i], quote(def.view_group_columns[i])) +
+             ", '-')";
+  build->column_definitions.push_back(quote(MVIEW_INTERNAL_PREFIX "key") +
+    " varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT (" +
+    (values.empty() ? "''" : "sha2(concat_ws(','" + values + "), 256)") +
+    ") INVISIBLE PRIMARY KEY");
+  return false;
+}
+
 /** The layout and the metadata of an aggregate view */
 bool build_aggregate_view(THD *thd, SELECT_LEX *sl,
                           const std::vector<Item*> &group_items,
@@ -2936,6 +2985,8 @@ bool build_aggregate_view(THD *thd, SELECT_LEX *sl,
 
   Field_vector group_fields;
   std::string index_columns;
+  const size_t first= build->column_definitions.size();
+  bool not_null= !group_items.empty();
   for (size_t i= 0; i < group_items.size(); i++)
   {
     const std::string name= MVIEW_INTERNAL_PREFIX "g" + std::to_string(i);
@@ -2947,10 +2998,13 @@ bool build_aggregate_view(THD *thd, SELECT_LEX *sl,
     build->column_definitions.push_back(column_definition(name,
                                                           stored_type(field),
                                                           true));
+    not_null= not_null && never_null(group_items[i], def->tables);
     group_fields.push_back(field);
     index_columns+= (i ? ", " : "") + quote(name);
   }
-  if (indexable(group_fields))
+  if (!(!def->owner.empty() &&
+        group_primary_key(group_fields, not_null, first, *def, build)) &&
+      indexable(group_fields))
     build->index_definitions.push_back("KEY " +
                                        quote(MVIEW_INTERNAL_PREFIX "ix_group") +
                                        " (" + index_columns + ")");
@@ -4104,6 +4158,13 @@ bool describe_table(THD *thd, const Mview_table_name &name,
 
   Mview_base_table base;
   base.engine= to_std(*hton_name(table->file->partition_ht()));
+  if (has_primary_key(table))
+  {
+    const KEY *key= table->key_info + table->s->primary_key;
+    for (uint part= 0; part < key->user_defined_key_parts; part++)
+      base.primary_key.push_back(
+        to_std(table->field[key->key_part[part].fieldnr - 1]->field_name));
+  }
   base.null_bits.resize((table->s->fields + 7) / 8);
   for (uint i= 0; i < table->s->fields; i++)
   {
@@ -4302,6 +4363,18 @@ bool mview_load_all(THD *thd, std::vector<Mview_def> *views,
         break;
       }
       const Mview_base_table &base= tables->at(base_table_name);
+      /* The key of a view that was made by a version that did not need a
+         PRIMARY KEY is another one */
+      if (!mt.added && base.primary_key.empty())
+        def.problem= mt.db + "." + mt.table + " has no PRIMARY KEY, which every "
+                     "table of a view must have: create the view again";
+      else if (!mt.added && !mt.pk_columns.empty() &&
+               mt.pk_columns != base.primary_key)
+        def.problem= "the PRIMARY KEY of " + mt.db + "." + mt.table + " is not "
+                     "the one that the view was created with: create the view "
+                     "again";
+      if (!def.problem.empty())
+        break;
       if (find_columns(base, mt.pk_columns, &mt.pk_ordinals) ||
           find_columns(base, mt.ref_columns, &mt.ref_ordinals))
       {
@@ -4310,8 +4383,6 @@ bool mview_load_all(THD *thd, std::vector<Mview_def> *views,
         lost_parent= mt.added;
         break;
       }
-      for (unsigned i : mt.pk_ordinals)
-        mt.key_nullable|= (base.null_bits[i / 8] >> (i % 8)) & 1;
     }
     if (lost_parent)
     {

@@ -76,25 +76,18 @@ enum class Mview_refresh_mode
   SYNCHRONOUS= 1  ///< To be maintained from the binary log
 };
 
-/** What the row key of a base table instance is */
-enum class Mview_key_kind
-{
-  PRIMARY,  ///< the PRIMARY KEY of the table
-  UNIQUE,   ///< a UNIQUE key of NOT NULL columns (no PRIMARY KEY)
-  COLUMNS,  ///< no such key: every column whose values compare exactly
-  NONE      ///< aggregate views of tables without such a key
-};
-
 /** One instance (alias) of a base table in the view's FROM clause */
 struct Mview_table
 {
   std::string db;
   std::string table;
   std::string alias;
-  Mview_key_kind key_kind= Mview_key_kind::PRIMARY;
   /// On the NULL-supplying side of an outer join
   bool null_supplying= false;
-  /// The row key: column names of the base table, in key order
+  /// The row key: the columns of the PRIMARY KEY of the table, in key order.
+  /// Every table of the user must have one, and so do the tables of hidden
+  /// views. Of an added table, the columns that the foreign key refers to.
+  /// Empty for a key with a FLOAT in an aggregate view, which can do without.
   std::vector<std::string> pk_columns;
   /// Join views: the columns of V that hold the row key, same order
   std::vector<std::string> key_columns;
@@ -150,7 +143,6 @@ struct Mview_table
   // Set by mview_load_all() only
   /// Positions of pk_columns and ref_columns among the columns of the table
   std::vector<unsigned> pk_ordinals, ref_ordinals;
-  bool key_nullable= false;
 };
 
 /** What a view does about the changes of a foreign key; the worst is kept */
@@ -315,6 +307,7 @@ struct Mview_base_table
 {
   std::string engine;
   std::vector<std::string> columns;
+  std::vector<std::string> primary_key;
   std::vector<bool> is_unsigned;
   std::vector<unsigned> collations;
   /// As in the Table_map event

@@ -94,7 +94,7 @@ SHOW WARNINGS;
 
 --echo # privileges: SELECT on the view and on the base tables is needed
 USE d;
-CREATE TABLE t AS SELECT * FROM test.t;
+CREATE TABLE t (PRIMARY KEY (id)) AS SELECT * FROM test.t;
 CREATE MATERIALIZED VIEW mv REFRESH MANUAL AS
   SELECT g, COUNT(*) AS n, SUM(v) AS s FROM t GROUP BY g;
 CREATE USER u@localhost;
@@ -134,7 +134,7 @@ USE test;
 --echo # another current database; names that need quotes
 USE d;
 SELECT g, SUM(v) FROM test.t GROUP BY g;
-CREATE TABLE `a``b` (`x y` INT NOT NULL, `é` INT);
+CREATE TABLE `a``b` (`x y` INT NOT NULL, `é` INT, `p``k` INT AUTO_INCREMENT INVISIBLE PRIMARY KEY);
 INSERT INTO `a``b` VALUES (1, 2), (1, 3);
 CREATE MATERIALIZED VIEW `v``w` REFRESH MANUAL AS
   SELECT `x y`, SUM(`é`) AS `ß"` FROM `a``b` GROUP BY `x y`;

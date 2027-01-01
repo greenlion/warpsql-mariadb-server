@@ -248,7 +248,7 @@ Level	Code	Message
 Note	4294	Executed the rewritten query: ANALYZE FORMAT=JSON SELECT `mv`.`mv$g0` AS `g`, SUM(`mv`.`mv$s1`) AS `SUM(v)` FROM `test`.`mv` `mv` GROUP BY `mv`.`mv$g0`
 # privileges: SELECT on the view and on the base tables is needed
 USE d;
-CREATE TABLE t AS SELECT * FROM test.t;
+CREATE TABLE t (PRIMARY KEY (id)) AS SELECT * FROM test.t;
 CREATE MATERIALIZED VIEW mv REFRESH MANUAL AS
 SELECT g, COUNT(*) AS n, SUM(v) AS s FROM t GROUP BY g;
 CREATE USER u@localhost;
@@ -326,7 +326,7 @@ g	SUM(v)
 2	30
 Warnings:
 Note	4294	Executed the rewritten query: SELECT `mv`.`mv$g0` AS `g`, SUM(`mv`.`mv$s1`) AS `SUM(v)` FROM `test`.`mv` `mv` GROUP BY `mv`.`mv$g0`
-CREATE TABLE `a``b` (`x y` INT NOT NULL, `é` INT);
+CREATE TABLE `a``b` (`x y` INT NOT NULL, `é` INT, `p``k` INT AUTO_INCREMENT INVISIBLE PRIMARY KEY);
 INSERT INTO `a``b` VALUES (1, 2), (1, 3);
 CREATE MATERIALIZED VIEW `v``w` REFRESH MANUAL AS
 SELECT `x y`, SUM(`é`) AS `ß"` FROM `a``b` GROUP BY `x y`;
